@@ -1,0 +1,59 @@
+[project]
+name = "sentinel"
+version = "0.1.0"
+description = "An agentic incident commander. M0: the walking skeleton."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "asyncpg>=0.30",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "litellm>=1.52",
+    "structlog>=24.4",
+    "opentelemetry-sdk>=1.28",
+    "opentelemetry-api>=1.28",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.28",
+    "opentelemetry-instrumentation-fastapi>=0.49b0",
+    "httpx>=0.27",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "testcontainers[postgres]>=4.8",
+    "ruff>=0.7",
+    "mypy>=1.13",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sentinel"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "ASYNC", "S"]
+# S101 = assert. Tests are allowed to assert.
+per-file-ignores = { "tests/*" = ["S101"] }
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src"]
+
+# These ship no type stubs and no py.typed marker. Narrow, explicit exemptions --
+# not a blanket ignore_missing_imports, which would hide real errors elsewhere.
+[[tool.mypy.overrides]]
+module = ["asyncpg.*", "litellm.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
