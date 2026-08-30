@@ -1,0 +1,71 @@
+.PHONY: help up down migrate dev-host logs test test-docker lint fmt typecheck check smoke trace clean
+
+help:
+	@echo "make up        start Postgres + Jaeger + API, then run migrations"
+	@echo "make logs      follow the API logs"
+	@echo "make smoke     POST one alert and print the response"
+	@echo "make trace     open the Jaeger UI"
+	@echo "make test      run the test suite (starts its own Postgres container)"
+	@echo "make check     lint + typecheck + test, i.e. what CI runs"
+	@echo "make down      stop containers"
+
+up:
+	docker compose up -d --wait
+	$(MAKE) migrate
+	@echo ""
+	@echo "ready. API on :8000. 'make smoke' to send an alert, 'make trace' for traces."
+
+down:
+	docker compose down
+
+# Runs inside the container so it works regardless of what the host can load.
+migrate:
+	docker compose run --rm --no-deps app python -m sentinel.migrate
+
+# The API already runs as a compose service with --reload and ./src mounted, so `make up`
+# is normally all you need. This target is for running it directly on the host instead.
+dev-host:
+	uv run uvicorn sentinel.api:app --reload --port 8000
+
+logs:
+	docker compose logs -f app
+
+# The M0 gate, in one command: send an alert, get a hypothesis and a cost back.
+smoke:
+	@curl -sS -X POST http://localhost:8000/alerts \
+		-H 'content-type: application/json' \
+		-d '{"source":"prometheus","service":"checkout","severity":"critical","summary":"p99 latency above 2s for 5 minutes"}' \
+		| python -m json.tool
+
+trace:
+	@echo "http://localhost:16686  -> service 'sentinel' -> Find Traces"
+
+# Runs on the host, starting its own throwaway Postgres via testcontainers.
+test:
+	uv run pytest -q
+
+# Runs inside the app container against the compose Postgres. Use this when the host
+# cannot load native extension DLLs (Windows Application Control blocks tiktoken, which
+# LiteLLM imports on load). Needs `make up` first.
+test-docker:
+	docker compose run --rm --no-deps \
+		-e SENTINEL_TEST_DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel \
+		-e SENTINEL_TRACES_ENABLED=false \
+		app pytest -q
+
+lint:
+	uv run ruff check src tests
+	uv run ruff format --check src tests
+
+fmt:
+	uv run ruff format src tests
+	uv run ruff check --fix src tests
+
+typecheck:
+	uv run mypy --strict src
+
+check: lint typecheck test
+
+clean:
+	docker compose down -v
+	rm -rf .pytest_cache .ruff_cache .mypy_cache

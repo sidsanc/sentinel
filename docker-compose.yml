@@ -1,0 +1,71 @@
+name: sentinel
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: sentinel
+      POSTGRES_DB: sentinel
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Without this, `make up` returns before Postgres can accept connections
+      # and the migration step fails with a confusing error.
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  jaeger:
+    # One container that both receives OTLP traces and renders them at :16686.
+    image: jaegertracing/all-in-one:1.76.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"   # the trace UI you open in a browser
+      - "4317:4317"     # OTLP/gRPC — where the app sends spans
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+    environment:
+      # Inside the compose network, services are reachable by service name.
+      SENTINEL_DATABASE_URL: postgresql://sentinel:sentinel@postgres:5432/sentinel
+      SENTINEL_OTLP_ENDPOINT: http://jaeger:4317
+      # Ollama runs on the host, not in this container. Overridable from .env.
+      OLLAMA_API_BASE: ${OLLAMA_API_BASE:-http://host.docker.internal:11434}
+    extra_hosts:
+      # Makes host.docker.internal resolve on Linux too, where it is not automatic.
+      - "host.docker.internal:host-gateway"
+    env_file:
+      # Provider API keys live here. Optional so a fresh clone starts without one.
+      - path: .env
+        required: false
+    ports:
+      - "8000:8000"
+    volumes:
+      # Source is mounted so --reload picks up edits without a rebuild.
+      - ./src:/app/src
+      - ./migrations:/app/migrations
+      - ./tests:/app/tests
+    command: uvicorn sentinel.api:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      # Without this, `up --wait` returns as soon as the container is running, which is
+      # before uvicorn has finished startup — so the next command races it and gets an
+      # empty reply.
+      test:
+        ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  pgdata:
