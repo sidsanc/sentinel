@@ -1,0 +1,42 @@
+"""All configuration, in one place, from environment variables only.
+
+Nothing in this codebase reads os.environ directly and nothing hardcodes a model name.
+That rule exists so that in M8, when you start routing cheap models to triage and
+expensive ones to synthesis, you change config and not business logic.
+"""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="SENTINEL_",
+        extra="ignore",
+    )
+
+    database_url: str = "postgresql://sentinel:sentinel@localhost:5432/sentinel"
+
+    # Where spans go. Jaeger listens on 4317 for OTLP/gRPC.
+    otlp_endpoint: str = "http://localhost:4317"
+    service_name: str = "sentinel"
+    traces_enabled: bool = True
+
+    # The model layer. Two entries, so failover is real and not theoretical.
+    primary_model: str = "anthropic/claude-sonnet-5"
+    fallback_model: str = "ollama/llama3.2"
+
+    # Both of these are deliberate. An unbounded generation is a bug, and a call with no
+    # timeout will eventually hang a worker in production.
+    max_tokens: int = 512
+    model_timeout_s: float = 60.0
+
+    log_level: str = "INFO"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Cached so every module sees the same object, and tests can clear the cache."""
+    return Settings()
