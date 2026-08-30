@@ -1,0 +1,156 @@
+"""The HTTP surface, and the M0 pipeline.
+
+One route matters: POST /alerts. Follow it top to bottom and you have seen the entire
+system as it exists today.
+
+    HTTP request
+      -> Pydantic validates the body            (models.AlertIn)
+      -> write the alert                        (queries.INSERT_ALERT, idempotent)
+      -> ask a model for a hypothesis           (llm.complete)
+      -> write the attempt and what it cost     (queries.INSERT_INVESTIGATION)
+      -> read the total cost back               (queries.SELECT_RUN_COST)
+      -> HTTP response
+
+Every one of those steps becomes a node in the LangGraph state machine at M3. The shape
+is deliberately the same now, so that migration is a move rather than a rewrite.
+"""
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+import structlog
+from fastapi import FastAPI, HTTPException
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+from sentinel import db, queries
+from sentinel.errors import RetriableError, TerminalError
+from sentinel.llm import complete
+from sentinel.models import AlertIn, AlertOut, InvestigationOut
+from sentinel.telemetry import get_logger, get_tracer, setup_telemetry
+
+# M0's "intelligence". It is intentionally thin: the point of this milestone is the
+# plumbing, and a weak prompt makes that honest rather than hiding it behind a good one.
+SYSTEM_PROMPT = (
+    "You are an SRE assistant. Given one alert, reply with at most three sentences "
+    "naming the single most likely cause. You have no access to telemetry yet, so say "
+    "plainly what you would need to look at. Do not invent specifics."
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Startup and shutdown. The pool opens once here, not per request."""
+    setup_telemetry()
+    await db.connect()
+    get_logger().info("sentinel.started")
+    yield
+    await db.disconnect()
+
+
+app = FastAPI(title="Sentinel", version="0.1.0", lifespan=lifespan)
+FastAPIInstrumentor.instrument_app(app)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    """Liveness. `make up` waits on this before claiming success."""
+    async with db.acquire() as conn:
+        await conn.execute("select 1")
+    return {"status": "ok"}
+
+
+@app.post("/alerts", response_model=AlertOut)
+async def receive_alert(alert: AlertIn) -> AlertOut:
+    run_id = str(alert.run_id)
+    # bind() attaches run_id to every subsequent log line in this request, so you can
+    # grep one incident out of a busy log without threading the id through by hand.
+    structlog.contextvars.bind_contextvars(run_id=run_id)
+    log = get_logger()
+
+    with get_tracer().start_as_current_span("alert.handle") as span:
+        span.set_attribute("sentinel.run_id", run_id)
+        span.set_attribute("sentinel.service", alert.service)
+        span.set_attribute("sentinel.severity", str(alert.severity))
+
+        async with db.acquire() as conn:
+            # -- step 1: persist the alert -------------------------------------------
+            row = await conn.fetchrow(
+                queries.INSERT_ALERT,
+                alert.run_id,
+                alert.source,
+                alert.service,
+                str(alert.severity),
+                alert.summary,
+                json.dumps(alert.raw),
+            )
+            # A null row means ON CONFLICT DO NOTHING fired: we have seen this run_id.
+            # Return what exists instead of paying for a second model call.
+            deduplicated = row is None
+            span.set_attribute("sentinel.deduplicated", deduplicated)
+
+            if deduplicated:
+                existing = await conn.fetchrow(queries.SELECT_ALERT_BY_RUN_ID, alert.run_id)
+                if existing is None:
+                    raise HTTPException(status_code=500, detail="alert vanished mid-request")
+                log.info("alert.deduplicated")
+                created_at = existing["created_at"]
+            else:
+                created_at = row["created_at"]
+                log.info("alert.stored")
+
+                # -- step 2: ask a model ---------------------------------------------
+                try:
+                    result = await complete(
+                        f"Alert from {alert.source} on service '{alert.service}' "
+                        f"(severity {alert.severity}): {alert.summary}",
+                        run_id=run_id,
+                        system=SYSTEM_PROMPT,
+                    )
+                except TerminalError as exc:
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                except RetriableError as exc:
+                    # 503 + Retry-After is the honest status: try again later.
+                    raise HTTPException(
+                        status_code=503, detail=str(exc), headers={"Retry-After": "5"}
+                    ) from exc
+
+                # -- step 3: record the attempt and its cost -------------------------
+                await conn.fetchrow(
+                    queries.INSERT_INVESTIGATION,
+                    alert.run_id,
+                    result.model,
+                    result.text,
+                    result.prompt_tokens,
+                    result.completion_tokens,
+                    result.cost_microdollars,
+                    result.latency_ms,
+                )
+
+            # -- step 4: read back what this incident has cost so far ----------------
+            investigations = await conn.fetch(queries.SELECT_INVESTIGATIONS_BY_RUN_ID, alert.run_id)
+            cost_row = await conn.fetchrow(queries.SELECT_RUN_COST, alert.run_id)
+
+        total = int(cost_row["total_microdollars"]) if cost_row else 0
+        span.set_attribute("sentinel.total_cost_microdollars", total)
+
+        return AlertOut(
+            run_id=alert.run_id,
+            service=alert.service,
+            severity=alert.severity,
+            summary=alert.summary,
+            created_at=created_at,
+            deduplicated=deduplicated,
+            investigations=[InvestigationOut(**dict(r)) for r in investigations],
+            total_cost_microdollars=total,
+        )
+
+
+@app.get("/alerts/{run_id}", response_model=list[InvestigationOut])
+async def get_investigations(run_id: UUID) -> list[InvestigationOut]:
+    async with db.acquire() as conn:
+        rows = await conn.fetch(queries.SELECT_INVESTIGATIONS_BY_RUN_ID, run_id)
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"no investigations for run_id {run_id}")
+    return [InvestigationOut(**dict(r)) for r in rows]
