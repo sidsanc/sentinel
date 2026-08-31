@@ -1,0 +1,924 @@
+<title>Building Sentinel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap">
+
+<style>
+:root {
+  --paper:      #EDEFF2;
+  --panel:      #F7F8FA;
+  --panel-2:    #E3E7EC;
+  --rule:       #CBD2DA;
+  --rule-soft:  #DDE2E8;
+  --ink:        #10151B;
+  --ink-2:      #49535F;
+  --ink-3:      #6E7A87;
+  --signal:     #8E2C3B;
+  --signal-dim: #B4525F;
+  --strata:     #24605C;
+  --ochre:      #8A6314;
+  --shade:      rgba(16,21,27,.04);
+
+  --l1: #24605C; --l2: #35635F; --l3: #4A6360;
+  --l4: #64605C; --l5: #7A5750; --l6: #8E2C3B;
+
+  --sans: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --measure: 68ch;
+  --s1: .35rem; --s2: .7rem; --s3: 1.1rem; --s4: 1.7rem;
+  --s5: 2.6rem; --s6: 4rem; --s7: 6rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper:      #11141A;
+    --panel:      #181C23;
+    --panel-2:    #21262E;
+    --rule:       #2E353F;
+    --rule-soft:  #242A33;
+    --ink:        #E6EAEF;
+    --ink-2:      #A2ADB9;
+    --ink-3:      #78838F;
+    --signal:     #DC7B87;
+    --signal-dim: #B4525F;
+    --strata:     #62ABA1;
+    --ochre:      #C89A48;
+    --shade:      rgba(230,234,239,.05);
+
+    --l1: #62ABA1; --l2: #6BA69C; --l3: #7E9E95;
+    --l4: #98938C; --l5: #BE8880; --l6: #DC7B87;
+  }
+}
+
+:root[data-theme="dark"] {
+  --paper:      #11141A;
+  --panel:      #181C23;
+  --panel-2:    #21262E;
+  --rule:       #2E353F;
+  --rule-soft:  #242A33;
+  --ink:        #E6EAEF;
+  --ink-2:      #A2ADB9;
+  --ink-3:      #78838F;
+  --signal:     #DC7B87;
+  --signal-dim: #B4525F;
+  --strata:     #62ABA1;
+  --ochre:      #C89A48;
+  --shade:      rgba(230,234,239,.05);
+
+  --l1: #62ABA1; --l2: #6BA69C; --l3: #7E9E95;
+  --l4: #98938C; --l5: #BE8880; --l6: #DC7B87;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 17px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wrap {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 var(--s4) var(--s7);
+}
+
+/* ---------- typography ---------- */
+h1, h2, h3, h4 { font-family: var(--sans); text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.5rem, 6vw, 4.25rem); font-weight: 800; letter-spacing: -.035em; line-height: .95; }
+h2 { font-size: clamp(1.6rem, 3vw, 2.15rem); font-weight: 700; letter-spacing: -.025em; line-height: 1.08; }
+h3 { font-size: 1.16rem; font-weight: 700; letter-spacing: -.012em; line-height: 1.25; }
+h4 { font-size: .93rem; font-weight: 700; letter-spacing: -.005em; }
+p { margin: 0; max-width: var(--measure); }
+a { color: inherit; text-decoration-color: var(--signal-dim); text-underline-offset: 3px; }
+a:hover { color: var(--signal); }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; border-radius: 2px; }
+strong { font-weight: 600; }
+code, .mono { font-family: var(--mono); font-size: .845em; }
+code { color: var(--ink-2); word-break: break-word; }
+
+.eyebrow {
+  font-family: var(--mono); font-size: .68rem; font-weight: 500;
+  letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3);
+}
+.lede { font-size: 1.2rem; line-height: 1.5; color: var(--ink-2); max-width: 60ch; }
+.note { font-size: .9rem; color: var(--ink-3); line-height: 1.55; }
+.stack { display: flex; flex-direction: column; }
+.g1 { gap: var(--s1); } .g2 { gap: var(--s2); } .g3 { gap: var(--s3); }
+.g4 { gap: var(--s4); } .g5 { gap: var(--s5); }
+
+/* ---------- masthead ---------- */
+.masthead {
+  border-bottom: 2px solid var(--ink);
+  padding: var(--s6) 0 var(--s4);
+  display: flex; flex-direction: column; gap: var(--s3);
+}
+.masthead .rule-top {
+  display: flex; justify-content: space-between; gap: var(--s3);
+  flex-wrap: wrap; align-items: baseline;
+  border-bottom: 1px solid var(--rule); padding-bottom: var(--s2);
+}
+.masthead h1 { max-width: 16ch; }
+.mast-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--s3) var(--s4); margin-top: var(--s2);
+}
+.mast-grid div { border-top: 1px solid var(--rule); padding-top: var(--s2); }
+.mast-grid .v { font-family: var(--sans); font-weight: 700; font-size: 1.05rem; display: block; margin-top: 2px; }
+
+/* ---------- layout ---------- */
+.shell { display: block; }
+@media (min-width: 1020px) {
+  .shell { display: grid; grid-template-columns: 196px minmax(0,1fr); gap: var(--s6); align-items: start; }
+  .rail { position: sticky; top: var(--s3); max-height: calc(100vh - 2rem); overflow-y: auto; padding: var(--s4) 0; }
+}
+.rail { padding: var(--s4) 0 0; }
+.rail ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.rail a {
+  display: flex; gap: .55rem; align-items: baseline;
+  font-family: var(--mono); font-size: .74rem; letter-spacing: .01em;
+  color: var(--ink-3); text-decoration: none; padding: .3rem .4rem .3rem 0;
+  border-left: 2px solid transparent; padding-left: .55rem;
+}
+.rail a:hover { color: var(--ink); background: var(--shade); }
+.rail a.on { color: var(--ink); border-left-color: var(--signal); font-weight: 500; }
+.rail .n { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+@media (max-width: 1019px) {
+  .rail { border-bottom: 1px solid var(--rule); padding-bottom: var(--s2); }
+  .rail ol { flex-direction: row; overflow-x: auto; gap: var(--s2); padding-bottom: 4px; }
+  .rail a { border-left: none; border-bottom: 2px solid transparent; white-space: nowrap; padding-left: 0; }
+  .rail a.on { border-bottom-color: var(--signal); }
+}
+
+.tracker { border-top: 1px solid var(--rule); margin-top: var(--s3); padding-top: var(--s2); }
+.tracker .bar { height: 3px; background: var(--panel-2); margin-top: .45rem; }
+.tracker .bar i { display: block; height: 100%; background: var(--signal); width: 0; transition: width .3s ease; }
+@media (prefers-reduced-motion: reduce) { .tracker .bar i { transition: none; } }
+
+section { padding-top: var(--s6); scroll-margin-top: var(--s3); }
+.sec-head {
+  display: flex; flex-direction: column; gap: var(--s2);
+  border-top: 2px solid var(--ink); padding-top: var(--s2); margin-bottom: var(--s4);
+}
+.sec-head .row { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); flex-wrap: wrap; }
+
+/* ---------- strata cross-section ---------- */
+.strata {
+  display: grid; grid-template-columns: 64px minmax(0,1fr);
+  gap: 0 var(--s2); border: 1px solid var(--rule); background: var(--panel);
+}
+.spine {
+  grid-row: 1 / -1; background: var(--panel-2);
+  border-right: 1px solid var(--rule);
+  display: flex; align-items: center; justify-content: center; padding: var(--s2) 0;
+}
+.spine .txt {
+  writing-mode: vertical-rl; transform: rotate(180deg);
+  font-family: var(--mono); font-size: .68rem; letter-spacing: .18em;
+  text-transform: uppercase; color: var(--signal); font-weight: 500; text-align: center;
+}
+.band {
+  display: grid; grid-template-columns: 2.6rem minmax(0,1fr);
+  gap: var(--s3); align-items: start;
+  padding: var(--s3) var(--s3) var(--s3) 0;
+  border-bottom: 1px solid var(--rule-soft);
+  position: relative;
+}
+.band:last-child { border-bottom: none; }
+.band::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--tone);
+}
+.band .idx {
+  font-family: var(--mono); font-size: .78rem; font-weight: 700;
+  color: var(--tone); padding-top: .15rem; padding-left: var(--s2);
+  font-variant-numeric: tabular-nums;
+}
+.band h4 { color: var(--ink); margin-bottom: .15rem; font-size: 1rem; }
+.band p { font-size: .93rem; color: var(--ink-2); line-height: 1.5; }
+.band .tools { font-family: var(--mono); font-size: .74rem; color: var(--ink-3); margin-top: .4rem; line-height: 1.6; }
+.band .tools b { color: var(--tone); font-weight: 500; }
+.band .test {
+  font-size: .85rem; color: var(--ink-2); margin-top: .5rem;
+  border-left: 1px solid var(--rule); padding-left: var(--s2);
+}
+.band .test span { font-family: var(--mono); font-size: .68rem; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); display: block; }
+
+/* ---------- project rows ---------- */
+.proj { border-top: 1px solid var(--rule); padding: var(--s4) 0; display: grid; gap: var(--s3); }
+.proj:last-child { border-bottom: 1px solid var(--rule); }
+@media (min-width: 760px) {
+  .proj { grid-template-columns: 92px minmax(0,1fr); gap: var(--s4); }
+}
+.proj-id { display: flex; flex-direction: column; gap: .5rem; align-items: flex-start; }
+.proj-id .code {
+  font-family: var(--mono); font-size: 1.05rem; font-weight: 700;
+  letter-spacing: -.02em; color: var(--signal);
+}
+.proj-id .dur { font-family: var(--mono); font-size: .68rem; color: var(--ink-3); letter-spacing: .05em; }
+.proj-body { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.proj-body h3 { margin-bottom: .1rem; }
+.proj-body p { font-size: .97rem; }
+
+.chk { display: inline-flex; align-items: center; gap: .45rem; cursor: pointer; user-select: none; }
+.chk input { width: 15px; height: 15px; accent-color: var(--signal); cursor: pointer; margin: 0; }
+.chk span { font-family: var(--mono); font-size: .64rem; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+.chk input:checked ~ span { color: var(--signal); }
+
+.meta { display: grid; gap: .55rem var(--s3); margin-top: var(--s1); }
+@media (min-width: 620px) { .meta { grid-template-columns: 84px minmax(0,1fr); } }
+.meta dt {
+  font-family: var(--mono); font-size: .64rem; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--ink-3); padding-top: .28rem;
+}
+.meta dd { margin: 0; font-size: .9rem; color: var(--ink-2); line-height: 1.55; min-width: 0; }
+.meta dd.repos { font-family: var(--mono); font-size: .8rem; line-height: 1.75; word-break: break-word; }
+.meta dd.repos a { color: var(--ink); text-decoration: none; border-bottom: 1px solid var(--rule); }
+.meta dd.repos a:hover { color: var(--signal); border-bottom-color: var(--signal); }
+.meta dd.ship { color: var(--ink); }
+.meta dd.ship::before { content: "\2192  "; color: var(--signal); font-family: var(--sans); }
+
+.tag {
+  display: inline-block; font-family: var(--mono); font-size: .63rem;
+  letter-spacing: .09em; text-transform: uppercase; padding: .15rem .4rem;
+  border: 1px solid var(--rule); color: var(--ink-3); margin: 0 .25rem .25rem 0; white-space: nowrap;
+}
+.tag.hit { color: var(--strata); border-color: var(--strata); }
+
+/* ---------- generic blocks ---------- */
+.panel { background: var(--panel); border: 1px solid var(--rule); padding: var(--s3); }
+.panel.flag { border-left: 3px solid var(--signal); }
+.cols { display: grid; gap: var(--s3); }
+@media (min-width: 700px) { .cols.two { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 860px) { .cols.three { grid-template-columns: repeat(3, 1fr); } }
+
+.tbl-scroll { overflow-x: auto; border: 1px solid var(--rule); }
+table { border-collapse: collapse; width: 100%; font-size: .88rem; min-width: 540px; }
+th, td { text-align: left; padding: .6rem var(--s2); border-bottom: 1px solid var(--rule-soft); vertical-align: top; }
+th {
+  font-family: var(--mono); font-size: .64rem; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--ink-3); font-weight: 500;
+  background: var(--panel); border-bottom: 1px solid var(--rule); white-space: nowrap;
+}
+tr:last-child td { border-bottom: none; }
+td.m { font-family: var(--mono); font-size: .8rem; }
+td.m a { text-decoration: none; border-bottom: 1px solid var(--rule); }
+td.m a:hover { border-bottom-color: var(--signal); }
+tbody tr:hover { background: var(--shade); }
+
+ul.list { margin: 0; padding-left: 1.1rem; max-width: var(--measure); }
+ul.list li { margin-bottom: .4rem; }
+ul.list li::marker { color: var(--signal-dim); }
+ol.steps { margin: 0; padding-left: 1.3rem; max-width: var(--measure); font-size: .95rem; }
+ol.steps li { margin-bottom: .5rem; }
+ol.steps li::marker { font-family: var(--mono); font-size: .82rem; color: var(--signal); }
+
+.kill { display: grid; gap: var(--s2); }
+.kill div { border-left: 2px solid var(--rule); padding-left: var(--s2); }
+.kill b { font-family: var(--sans); font-size: .95rem; display: block; }
+.kill span { font-size: .9rem; color: var(--ink-2); }
+
+footer { border-top: 2px solid var(--ink); margin-top: var(--s7); padding-top: var(--s3); }
+</style>
+<style>
+/* strata: flex, not grid auto-placement — the spine is a sibling rail, not a spanning cell */
+.strata { display: flex; align-items: stretch; }
+.spine { flex: 0 0 58px; grid-row: auto; }
+.bands { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.band { grid-column: auto; }
+
+.missing {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: .58rem;
+  letter-spacing: .12em;
+  color: var(--signal);
+  white-space: nowrap;
+}
+.meta dd.gate { color: var(--ink); }
+.meta dd.gate::before { content: "\2713  "; color: var(--strata); font-family: var(--sans); }
+td:empty::after { content: "\00B7"; color: var(--rule); }
+.panel h4 + .note, .panel h4 + ul, .panel h4 + ol { margin-top: .35rem; }
+.panel ul.list, .panel ol.steps { max-width: none; }
+.proj-body ol.steps, .proj-body ul.list { max-width: none; }
+section > h3 { margin-top: var(--s4); }
+</style>
+
+<div class="wrap">
+
+<header class="masthead">
+  <div class="rule-top">
+    <span class="eyebrow">One system &middot; ten milestones</span>
+    <span class="eyebrow">All seven layers &middot; production shape</span>
+  </div>
+  <h1>Building Sentinel</h1>
+  <p class="lede">A single end-to-end agentic system, built in phases. Each milestone ships something that runs, adds one layer of the stack, and produces a number you can defend. By M9 you have one production system you understand completely &mdash; not fifteen fragments you half-remember.</p>
+  <div class="mast-grid">
+    <div><span class="eyebrow">What it is</span><span class="v">Agentic incident commander</span></div>
+    <div><span class="eyebrow">Milestones</span><span class="v">M0 &ndash; M9</span></div>
+    <div><span class="eyebrow">Effort</span><span class="v">~142 hrs total</span></div>
+    <div><span class="eyebrow">Scored against</span><span class="v">RCAEval, 735 real cases</span></div>
+  </div>
+</header>
+
+<div class="shell">
+
+<nav class="rail" aria-label="Sections">
+  <ol>
+    <li><a href="#what"><span class="n">01</span> What you build</a></li>
+    <li><a href="#stack"><span class="n">02</span> The seven layers</a></li>
+    <li><a href="#rules"><span class="n">03</span> Build rules</a></li>
+    <li><a href="#milestones"><span class="n">04</span> Milestones</a></li>
+    <li><a href="#matrix"><span class="n">05</span> Coverage</a></li>
+    <li><a href="#repo"><span class="n">06</span> Repo layout</a></li>
+    <li><a href="#tools"><span class="n">07</span> Tool choices</a></li>
+    <li><a href="#demo"><span class="n">08</span> The demo</a></li>
+    <li><a href="#alternatives"><span class="n">09</span> Alternatives</a></li>
+    <li><a href="#traps"><span class="n">10</span> Traps</a></li>
+  </ol>
+  <div class="tracker">
+    <span class="eyebrow" id="tally">0 / 10 shipped</span>
+    <div class="bar"><i id="bar"></i></div>
+  </div>
+</nav>
+
+<main>
+
+<section id="what">
+  <div class="sec-head">
+    <div class="row">
+      <h2>What you are building</h2>
+      <span class="eyebrow">01</span>
+    </div>
+    <p><strong>Sentinel</strong> watches a live microservice deployment. When something breaks, it triages the alert, fans out to specialist agents that read metrics, logs, traces and recent code changes in parallel, forms competing root-cause hypotheses ranked by evidence, and proposes a remediation it is never permitted to execute without a human approving it.</p>
+  </div>
+
+  <div class="cols two">
+    <div class="panel flag">
+      <h4>Why this system and not a chatbot</h4>
+      <ul class="list" style="font-size:.92rem; color:var(--ink-2);">
+        <li><strong>You know the right answer.</strong> You inject the fault, so you have ground truth. Every milestone can be scored against it. This is the single most important property, and almost no portfolio project has it.</li>
+        <li><strong>It generates its own data.</strong> No dataset to license, scrape or clean. Run the chaos injector and telemetry appears.</li>
+        <li><strong>Every layer is load-bearing.</strong> The agent touches production, so approval gates and audit logs are the product, not decoration bolted on at the end.</li>
+        <li><strong>The multi-agent part is genuine.</strong> Four specialists reading four different telemetry sources in parallel, then a real join and ranking step &mdash; not one prompt called in a loop with role names attached.</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h4>What it is made of, all open source</h4>
+      <ul class="list" style="font-size:.92rem; color:var(--ink-2);">
+        <li><code>open-telemetry/opentelemetry-demo</code> &mdash; a realistic polyglot microservice shop that emits genuine traces, metrics and logs.</li>
+        <li><code>k3d</code> for a local cluster; Prometheus, Loki and Tempo as the telemetry backends.</li>
+        <li><code>chaos-mesh/chaos-mesh</code> to inject latency, pod kills, network partitions and CPU pressure on demand.</li>
+        <li>A git repo of deliberately bad deploys, so the change-correlation agent has something true to find.</li>
+        <li>Your own MCP servers over each telemetry source &mdash; the part you will reuse in every future project.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="panel flag" style="margin-top:var(--s3);">
+    <h4>Prior art &mdash; read this before you build</h4>
+    <p class="note">This category already exists and you should know that going in. <a href="https://github.com/Tracer-Cloud/opensre">Tracer-Cloud/opensre</a> is an Apache-2.0 AI-SRE framework doing much the same shape &mdash; alert ingest, context assembly, hypothesis framing, parallel investigation, hypothesis evaluation &mdash; with 60+ integrations and scored synthetic RCA suites. It is public alpha. <a href="https://github.com/swapnildahiphale/OpenSRE">swapnildahiphale/OpenSRE</a> is a separate memory-first take built around episodic memory and a knowledge graph. Commercial products exist too.</p>
+    <p class="note" style="margin-top:var(--s2);"><strong>This is an advantage, not a problem.</strong> You are building to learn, and having a real implementation to compare your architecture against is worth more than an empty field where you never find out whether your design was reasonable. The instruction is: do not read them before M5, then read them carefully and write an ADR on where your graph differs and which choice was better. Do not fork either one &mdash; you would skip every layer this plan exists to teach.</p>
+  </div>
+
+  <div class="panel" style="margin-top:var(--s3);">
+    <h4>How this replaces the other two plans</h4>
+    <p class="note">The fifteen-project program in <code>agentic-program/</code> teaches the same layers by building fifteen disconnected things, which is why it reads as confusing: nothing composes, so nothing sticks. This is the same material as one system, where each milestone visibly depends on the last. Two pieces of that program are still worth keeping and are folded in below &mdash; the durable task store idea lands in M6, and its five definition-of-done gates become the milestone gate used throughout. <code>Leap10X/</code> is a different domain but the same architecture; if you would rather keep it as the vehicle, this milestone spine maps onto it directly, because the milestones are shaped by layer, not by domain.</p>
+  </div>
+</section>
+
+<section id="stack">
+  <div class="sec-head">
+    <div class="row">
+      <h2>The seven layers, and where each one arrives</h2>
+      <span class="eyebrow">02</span>
+    </div>
+    <p>Your original list had six. The seventh &mdash; the one most roadmaps drop and most production systems live or die on &mdash; is <strong>Memory, Data &amp; Retrieval</strong>. It sits between the runtime and orchestration: what the agent knows, how it recalls, and how facts get in.</p>
+    <p class="note">Note the structure of the diagram. Observability and governance is not a layer stacked on top; it is a spine touching every other layer. Draw it that way in your own architecture diagrams and you will already be ahead of most candidates.</p>
+  </div>
+
+  <div class="strata">
+    <div class="spine"><span class="txt">L7 &nbsp;/&nbsp; Observability &amp; Governance &nbsp;&mdash;&nbsp; M0, M8, M9</span></div>
+
+    <div class="bands">
+
+    <div class="band" style="--tone: var(--l6);">
+      <div class="idx">L6</div>
+      <div>
+        <h4>Applications <em class="missing">&nbsp;ARRIVES M7</em></h4>
+        <p>The surface a human touches. Streaming, interruption, approval, and the ability to watch what the agent is doing mid-run.</p>
+        <div class="tools"><b>In Sentinel:</b> an incident console showing live agent status, the evidence each specialist found, ranked hypotheses, and the approve / reject / edit control.</div>
+        <div class="test"><span>You know this layer when</span> the UI streams tokens <em>and</em> tool-call status, and a user can interrupt a run and resume it.</div>
+      </div>
+    </div>
+
+    <div class="band" style="--tone: var(--l5);">
+      <div class="idx">L5</div>
+      <div>
+        <h4>Tooling &amp; Enrichment <em class="missing">&nbsp;ARRIVES M2</em></h4>
+        <p>The hands of the agent. Typed tool schemas, MCP servers, retries, timeouts, allowlists. Most agent failures are tool failures wearing a costume.</p>
+        <div class="tools"><b>In Sentinel:</b> MCP servers over Prometheus, Loki, Tempo, Kubernetes and git. Read-only by default; write tools exist but demand an approval token.</div>
+        <div class="test"><span>You know this layer when</span> every tool has a typed schema, an idempotency key, a retry policy and an allowlist &mdash; and one failing tool degrades the run instead of derailing it.</div>
+      </div>
+    </div>
+
+    <div class="band" style="--tone: var(--l4);">
+      <div class="idx">L4</div>
+      <div>
+        <h4>Orchestration <em class="missing">&nbsp;ARRIVES M3, DEEPENS M5</em></h4>
+        <p>Control flow across agents: graphs, supervisors, shared state, parallel fan-out, human interrupts, termination conditions.</p>
+        <div class="tools"><b>In Sentinel:</b> a supervisor fanning out to four specialists, a join that ranks competing hypotheses by supporting and contradicting evidence, and a conditional verify loop.</div>
+        <div class="test"><span>You know this layer when</span> you can draw your graph and say exactly where state lives, where it can resume, and what the token and concurrency ceilings are.</div>
+      </div>
+    </div>
+
+    <div class="band" style="--tone: var(--l3);">
+      <div class="idx">L3</div>
+      <div>
+        <h4>Memory, Data &amp; Retrieval <em class="missing">&nbsp;ARRIVES M4 &middot; THE MISSING ONE</em></h4>
+        <p>Parsing, chunking, embedding, hybrid search, reranking, graphs &mdash; plus agent memory: what gets written, what decays, what gets consolidated.</p>
+        <div class="tools"><b>In Sentinel:</b> runbooks and past postmortems in hybrid retrieval, a service-dependency graph for blast-radius reasoning, and incident memory so a recurring fault is recognised on sight.</div>
+        <div class="test"><span>You know this layer when</span> you have a retrieval eval set and can show recall@k before and after reranking, with the number written down.</div>
+      </div>
+    </div>
+
+    <div class="band" style="--tone: var(--l2);">
+      <div class="idx">L2</div>
+      <div>
+        <h4>Agent Runtime &amp; Infrastructure <em class="missing">&nbsp;ARRIVES M6</em></h4>
+        <p>Where agent code and its tool calls actually execute. Sandboxing, durability, retries, concurrency. The layer that separates a demo from a service.</p>
+        <div class="tools"><b>In Sentinel:</b> each incident is a durable workflow that survives restarts and can sit paused at the approval gate for hours. Remediation scripts execute sandboxed.</div>
+        <div class="test"><span>You know this layer when</span> you can kill the process mid-run and the agent resumes from its last checkpoint without repeating paid work.</div>
+      </div>
+    </div>
+
+    <div class="band" style="--tone: var(--l1);">
+      <div class="idx">L1</div>
+      <div>
+        <h4>Foundation Model Infrastructure <em class="missing">&nbsp;THIN AT M0, REAL AT M8</em></h4>
+        <p>Serving, routing, caching, quotas. Where latency and cost are actually won or lost.</p>
+        <div class="tools"><b>In Sentinel:</b> a small local model triages and classifies; a larger model is called only for synthesis and postmortems. You measure the cost delta at equal accuracy. <b>Both are open weights</b> &mdash; the split is small-local versus large-hosted, not open versus closed.</div>
+        <div class="test"><span>You know this layer when</span> you can explain KV cache, continuous batching, and why time-to-first-token and inter-token latency need separate budgets.</div>
+      </div>
+    </div>
+
+    </div>
+  </div>
+</section>
+
+<section id="rules">
+  <div class="sec-head">
+    <div class="row">
+      <h2>Three rules that make the phases work</h2>
+      <span class="eyebrow">03</span>
+    </div>
+  </div>
+  <div class="kill">
+    <div><b>Vertical slices, never horizontal layers</b><span>M0 is a walking skeleton: one alert enters, one useless answer comes out, and the whole pipeline is wired end to end. Every later milestone thickens that slice. If you build bottom-up layer by layer, you will have four layers and nothing that runs &mdash; which is precisely what makes a fifteen-project plan collapse.</span></div>
+    <div><b>Ground truth arrives before intelligence</b><span>M1 builds the fault injector before any agent exists. You cannot improve what you cannot score, and every milestone from M3 onward is judged against the fault you injected. Build the ruler before the thing being measured.</span></div>
+    <div><b>Every milestone passes the same gate</b><span>It runs from a clean checkout with one command. It is correct against a test. It is measured, with the number written into the build log. It is traced, so you can see where the time and money went. It is recorded &mdash; one entry saying what you tried, what broke, what you chose. No milestone is done until all five hold.</span></div>
+  </div>
+</section>
+
+<section id="milestones">
+  <div class="sec-head">
+    <div class="row">
+      <h2>The ten milestones</h2>
+      <span class="eyebrow">04 &middot; ~142 hrs</span>
+    </div>
+    <p>Each one ends with something that runs and a number in the build log. The numbers matter more than the code: they are what turns "I built an agent" into "I built an agent that resolves 62% of injected faults for 11 cents each, and here is where it fails."</p>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M0</span><span class="dur">8 hrs</span></div>
+    <div class="proj-body">
+      <h3>Walking skeleton</h3>
+      <p>No agents. No intelligence. One alert arrives at a FastAPI endpoint, gets written to Postgres, triggers exactly one model call through LiteLLM that returns something useless, and emits one trace to Langfuse. The entire pipeline exists end to end and is wired together, badly.</p>
+      <p class="note">This milestone feels like a waste of time and is the reason the other nine work. You are proving the plumbing before there is anything interesting to debug on top of it.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L1</span><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>Docker Compose with Postgres and Langfuse. A FastAPI service with one endpoint. LiteLLM in front of one hosted and one local model. OpenTelemetry wired to Langfuse. A Makefile.</dd>
+        <dt>Ships</dt><dd class="ship"><code>make up</code> on a clean checkout, then one POST produces one row and one complete trace.</dd>
+        <dt>Gate</dt><dd class="gate">You can point at the trace and state the cost of that single request in dollars.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m0"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M1</span><span class="dur">12 hrs</span></div>
+    <div class="proj-body">
+      <h3>The ruler: a published benchmark, plus a world that breaks on command</h3>
+      <p>Two halves, and the order matters. <strong>First, adopt a benchmark.</strong> Pull <a href="https://github.com/phamquiluan/RCAEval">RCAEval</a> &mdash; nine datasets, 735 real failure cases across eleven fault types, with fifteen reproducible baselines already published. Normalise its ground truth into one internal table: fault category, root-cause entity, causal propagation chain, evidence checkpoints.</p>
+      <p><strong>Then build the live world.</strong> The OpenTelemetry demo on k3d with Prometheus, Loki and Tempo, plus a Chaos Mesh injector. This is no longer where your score comes from &mdash; it is the live demo, and the source of fault classes the benchmark does not cover.</p>
+      <p class="note">This is the correction that matters most in the plan. Hand-rolling twenty labelled faults gives you a number only you believe. Scoring against RCAEval gives you a number you can put <em>next to published baselines</em>, which is a categorically stronger claim and costs less work. Keep the injector anyway: replaying a dataset teaches you nothing about running a system.</p>
+      <p class="note">One discipline borrowed from the literature: any fault you label yourself is only admitted to the eval set after you have injected it several times and confirmed the signal is genuinely present in the telemetry. Label what an engineer could actually observe, not what your injection command intended.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L2</span><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>A RCAEval loader normalising its schema into your <code>ground_truth</code> table; a local cluster with three telemetry backends; and a Chaos Mesh injector covering at least six classes &mdash; latency, pod kill, network partition, CPU pressure, memory leak, bad config &mdash; with the re-injection check above.</dd>
+        <dt>Ships</dt><dd class="ship">Two commands: replay a benchmark case offline with no cluster running, and inject the same fault class live.</dd>
+        <dt>Gate</dt><dd class="gate">You can score against a published dataset and reproduce a live fault on demand.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m1"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M2</span><span class="dur">14 hrs</span></div>
+    <div class="proj-body">
+      <h3>Tools, before any agent exists</h3>
+      <p>Four MCP servers &mdash; Prometheus, Loki, Tempo, and git/deploys. Typed schemas, timeouts, retries with backoff, structured errors that distinguish retriable from terminal, and hard result-size caps so a query cannot blow the context window. Every tool is read-only.</p>
+      <p class="note">Test each one standalone by connecting it to Claude Code and asking real questions about your cluster. If a tool is awkward for you to use by hand, it will be worse for an agent.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L5</span></dd>
+        <dt>You build</dt><dd>MCP servers with PromQL, LogQL and TraceQL query tools; a git tool returning commits and deploys in a time window; a result summariser that truncates intelligently rather than by character count.</dd>
+        <dt>Ships</dt><dd class="ship">Four installable MCP servers, each usable from a real client, with a contract test per tool.</dd>
+        <dt>Gate</dt><dd class="gate">You answer "what changed in the last hour" through your own tooling, by hand, in under a minute.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m2"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M3</span><span class="dur">12 hrs</span></div>
+    <div class="proj-body">
+      <h3>One agent, one loop, one bad number</h3>
+      <p>A single triage agent on LangGraph with typed state and a checkpointer. It receives an alert, calls the M2 tools in whatever order it likes, and emits a ranked list of root-cause hypotheses. Then you run it against twenty injected faults and score it.</p>
+      <p class="note">It will do poorly &mdash; expect somewhere around a third of faults identified. That number is the most valuable artifact of the milestone. Everything after this is measured as a delta against it.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L4</span><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>A typed LangGraph state machine, a Postgres checkpointer, a scoring harness that compares the top hypothesis against the ground-truth ledger, and a per-run cost record.</dd>
+        <dt>Ships</dt><dd class="ship">Your baseline: top-1 and top-3 hypothesis accuracy over twenty faults, plus cost per incident.</dd>
+        <dt>Gate</dt><dd class="gate">The baseline is committed as a CSV. You never quote a later improvement without it.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m3"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M4</span><span class="dur">16 hrs</span></div>
+    <div class="proj-body">
+      <h3>Give it something to know</h3>
+      <p>Runbooks and past postmortems behind hybrid retrieval &mdash; BM25 plus vector, then a reranking pass. A service dependency graph so the agent can reason about blast radius. Incident memory, so the second occurrence of a fault is recognised rather than re-derived from scratch.</p>
+      <p class="note">Build the retrieval eval set first: thirty questions with known-correct source documents. Measure recall@5 before and after reranking. If it moves less than fifteen points, your chunking is wrong, not your reranker.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L3</span><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>pgvector plus BM25 hybrid retrieval, a reranker, a dependency graph built from Tempo trace topology, and an incident-memory table with a write policy and a decay rule.</dd>
+        <dt>Ships</dt><dd class="ship">A recall@5 before/after table, and hypothesis accuracy with retrieval on versus off.</dd>
+        <dt>Gate</dt><dd class="gate">You can state what retrieval bought you in accuracy points and in cents per incident.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m4"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M5</span><span class="dur">18 hrs</span></div>
+    <div class="proj-body">
+      <h3>The swarm, and proving it earns its cost</h3>
+      <p>Split the single agent into a supervisor and four specialists &mdash; metrics, logs, traces, change correlation &mdash; running in parallel. A join node collects their findings and ranks competing hypotheses with explicit supporting and contradicting evidence for each.</p>
+      <p class="note">Then do the part nobody does: run the swarm and the M3 single agent on the same benchmark split and compare accuracy <em>and</em> cost. If the swarm is not meaningfully better, say so in the README and explain why. That honesty is worth more than a flattering number.</p>
+      <p class="note"><strong>Add adversarial red herrings.</strong> Inject a correlated-but-innocent signal alongside the real fault &mdash; a deploy that happened at the same time and changed nothing, a noisy neighbour spiking CPU on an unrelated node. Score whether the ranking is fooled. This tests the join node far more sharply than accuracy alone, and it is exactly what the existing open-source SRE agents grade themselves on.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L4</span><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>Parallel fan-out with per-branch token ceilings, a join with structured evidence, hypothesis ranking, a red-herring injector, and a comparison harness against the M3 baseline.</dd>
+        <dt>Ships</dt><dd class="ship">A cost-versus-quality curve &mdash; single agent against swarm &mdash; plus a red-herring resistance rate.</dd>
+        <dt>Gate</dt><dd class="gate">You can justify every agent in the graph, or you have deleted it.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m5"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M6</span><span class="dur">18 hrs</span></div>
+    <div class="proj-body">
+      <h3>Durability and the human gate <em class="missing">&nbsp;THE DIFFERENTIATOR</em></h3>
+      <p>Each incident becomes a durable workflow under Temporal. Checkpoint after every node. Idempotency keys on every paid call, so a replay never re-bills. A LangGraph interrupt at the approval gate that persists &mdash; the run can sit paused for hours across a server restart and resume exactly where it stopped.</p>
+      <p class="note">This is the milestone that separates you from everyone with an agent demo. Almost nobody building agents can talk about durable execution, and almost everybody hiring for production agents cares about it. Record a terminal session of the crash test.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L2</span><span class="tag hit">L4</span></dd>
+        <dt>You build</dt><dd>Temporal workflows and activities, an idempotency ledger keyed on tool call plus arguments, a durable approval gate, and a sandboxed executor for any remediation script.</dd>
+        <dt>Ships</dt><dd class="ship">A recording: run starts, worker killed mid-flight, worker restarts, run resumes, cost ledger proves zero duplicate spend.</dd>
+        <dt>Gate</dt><dd class="gate">One hundred injected crashes produce zero duplicate side effects.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m6"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M7</span><span class="dur">16 hrs</span></div>
+    <div class="proj-body">
+      <h3>The console a human actually uses</h3>
+      <p>A Next.js incident console. Live agent status as the four specialists work. The evidence each one found. Ranked hypotheses with their supporting and contradicting facts. And the control that matters: approve, reject, or edit the proposed remediation.</p>
+      <p class="note">Stream tool-call status, not just tokens. Watching four agents work in parallel is what makes the architecture legible to someone who has not read your code &mdash; which, in an interview, is everyone.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L6</span></dd>
+        <dt>You build</dt><dd>Server-sent events from FastAPI, a live incident view, an evidence panel, the approval control wired to the M6 durable gate, and an incident timeline reconstructed from traces.</dd>
+        <dt>Ships</dt><dd class="ship">You approve a remediation from the browser an hour after the run paused, and it resumes.</dd>
+        <dt>Gate</dt><dd class="gate">Someone who has never seen the repo can follow a live incident without narration.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m7"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M8</span><span class="dur">16 hrs</span></div>
+    <div class="proj-body">
+      <h3>Governance, and paying less for the same answer</h3>
+      <p>Two things at once, because they are both about control. Governance: tool allowlists per role enforced by OPA, PII redaction at the boundary, prompt-injection screening on everything retrieved &mdash; log content is untrusted input &mdash; and an append-only audit log of who approved what. Routing: a small local model for triage and classification, a larger hosted model only for synthesis &mdash; both open weights.</p>
+      <p class="note">The injection screening is not theoretical here. Plant an instruction inside a log line the agent will read and prove it does not follow it. Very few portfolios contain that test.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L1</span><span class="tag hit">L5</span><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>OPA policies over tool calls, Presidio redaction, an injection test suite mapped to the OWASP LLM Top 10, an immutable audit log, and LiteLLM task-based routing with per-incident budget ceilings.</dd>
+        <dt>Ships</dt><dd class="ship">Cost per incident down substantially at equal accuracy, plus a denied tool call with an auditable reason.</dd>
+        <dt>Gate</dt><dd class="gate">The agent refuses a planted instruction, and the refusal is visible in the audit log.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m8"><span>Shipped</span></label>
+    </div>
+  </div>
+
+  <div class="proj">
+    <div class="proj-id"><span class="code">M9</span><span class="dur">12 hrs</span></div>
+    <div class="proj-body">
+      <h3>Score against the published baselines, then write it down</h3>
+      <p>Run the full RCAEval split in CI and report top-1 accuracy, top-3 accuracy and evidence coverage <strong>directly next to the fifteen baselines the benchmark already publishes</strong>. State plainly which baselines you beat, which beat you, and on which fault classes you lose. A regression gate fails the build when accuracy drops or cost per incident rises. Load test at twenty concurrent incidents.</p>
+      <p class="note">Comparing against published baselines is the whole payoff of the M1 correction. "My agent gets 61% top-1" means nothing on its own; "61% top-1 against a 54% multi-source baseline, losing specifically on code-level faults" is a real engineering result, and it is a conversation an interviewer can have with you.</p>
+      <p class="note">Include the paragraph on what does not work yet and why. It wins more interviews than any other section, because it is the one thing a fabricated project cannot contain.</p>
+      <dl class="meta">
+        <dt>Layers</dt><dd><span class="tag hit">L7</span></dd>
+        <dt>You build</dt><dd>A benchmark runner over the full split, a results table against published baselines broken down by fault class, a judge calibrated against labels with the agreement rate reported, a GitHub Action enforcing quality and cost budgets, and a load generator.</dd>
+        <dt>Ships</dt><dd class="ship">A pull request that CI rejects for degrading quality &mdash; the single most convincing artifact in the repo.</dd>
+        <dt>Gate</dt><dd class="gate">Your numbers sit beside published ones, including where you lose.</dd>
+      </dl>
+      <label class="chk"><input type="checkbox" data-id="m9"><span>Shipped</span></label>
+    </div>
+  </div>
+</section>
+
+<section id="matrix">
+  <div class="sec-head">
+    <div class="row">
+      <h2>Layer coverage by milestone</h2>
+      <span class="eyebrow">05</span>
+    </div>
+    <p>Read down a column to see what a milestone touches; read across a row to see when a layer becomes real. Every layer is hit at least twice &mdash; once thin, once properly &mdash; which is how the vertical-slice rule shows up in practice.</p>
+  </div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>Layer</th><th>M0</th><th>M1</th><th>M2</th><th>M3</th><th>M4</th><th>M5</th><th>M6</th><th>M7</th><th>M8</th><th>M9</th></tr></thead>
+      <tbody>
+        <tr><td class="m">L1 Model infra</td><td class="m">thin</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="m">full</td><td></td></tr>
+        <tr><td class="m">L2 Runtime</td><td></td><td class="m">thin</td><td></td><td></td><td></td><td></td><td class="m">full</td><td></td><td></td><td></td></tr>
+        <tr><td class="m">L3 Memory &amp; data</td><td></td><td></td><td></td><td></td><td class="m">full</td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr><td class="m">L4 Orchestration</td><td></td><td></td><td></td><td class="m">thin</td><td></td><td class="m">full</td><td class="m">full</td><td></td><td></td><td></td></tr>
+        <tr><td class="m">L5 Tooling</td><td></td><td></td><td class="m">full</td><td></td><td></td><td></td><td></td><td></td><td class="m">full</td><td></td></tr>
+        <tr><td class="m">L6 Applications</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td class="m">full</td><td></td><td></td></tr>
+        <tr><td class="m">L7 Obs &amp; governance</td><td class="m">thin</td><td class="m">full</td><td></td><td class="m">thin</td><td class="m">thin</td><td class="m">thin</td><td></td><td></td><td class="m">full</td><td class="m">full</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="repo">
+  <div class="sec-head">
+    <div class="row">
+      <h2>One repository, laid out once</h2>
+      <span class="eyebrow">06</span>
+    </div>
+    <p>Sentinel is a single repo, not ten. The milestone structure lives in the build log and the git history, not in separate projects &mdash; that is the whole difference between this and the fifteen-project plan.</p>
+  </div>
+
+  <div class="cols two">
+    <div class="panel">
+      <h4>Layout</h4>
+      <div class="tools" style="line-height:1.9; margin-top:.5rem; font-family:var(--mono); font-size:.78rem; color:var(--ink-2);">
+        <div>sentinel/</div>
+        <div>&nbsp;&nbsp;src/sentinel/</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;graph/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;the LangGraph state machine</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;agents/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;supervisor + four specialists</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;retrieval/ &nbsp;&nbsp;&nbsp;&nbsp;hybrid search, rerank, memory</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;workflows/ &nbsp;&nbsp;&nbsp;&nbsp;Temporal workflows + activities</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;policy/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;OPA integration, redaction</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;api/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;FastAPI + SSE</div>
+        <div>&nbsp;&nbsp;&nbsp;&nbsp;queries.py &nbsp;&nbsp;&nbsp;&nbsp;hand-written SQL, named</div>
+        <div>&nbsp;&nbsp;mcp/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;four MCP servers</div>
+        <div>&nbsp;&nbsp;chaos/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;injector + ground-truth ledger</div>
+        <div>&nbsp;&nbsp;evals/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;golden set, judges, CI gate</div>
+        <div>&nbsp;&nbsp;console/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Next.js incident console</div>
+        <div>&nbsp;&nbsp;migrations/ &nbsp;&nbsp;&nbsp;&nbsp;numbered .sql files</div>
+        <div>&nbsp;&nbsp;BUILD_LOG.md &nbsp;&nbsp;one entry per milestone</div>
+        <div>&nbsp;&nbsp;docs/adr/ &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;decisions and what you rejected</div>
+      </div>
+    </div>
+    <div class="panel">
+      <h4>The six numbers, kept current</h4>
+      <p class="note">These live at the top of the README from M3 onward and get updated every milestone. If one is blank, that is what you build next.</p>
+      <ul class="list" style="font-size:.92rem; margin-top:.6rem;">
+        <li>Top-1 and top-3 hypothesis accuracy on the golden set</li>
+        <li>Cost per incident, in dollars</li>
+        <li>Time to first ranked hypothesis, median and p95</li>
+        <li>Unsafe-action rate &mdash; how often a human rejected a proposal as dangerous</li>
+        <li>Behaviour under concurrency &mdash; at what load it degrades</li>
+        <li>What it refuses to do, and how that is enforced</li>
+      </ul>
+      <p class="note" style="margin-top:var(--s2);">Reuse the five definition-of-done gates already written in <code>agentic-program/docs/02-definition-of-done.md</code>. They are good, and they apply per milestone here rather than per project.</p>
+    </div>
+  </div>
+</section>
+
+<section id="tools">
+  <div class="sec-head">
+    <div class="row">
+      <h2>Tool choices, decided once</h2>
+      <span class="eyebrow">07</span>
+    </div>
+    <p>The overwhelm is manufactured &mdash; every reel needs a new tool to justify existing. Pick the middle column, delete the bookmarks, and do not re-evaluate until M9. The concepts transfer; the syntax is a weekend.</p>
+  </div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>Layer</th><th>Your pick</th><th>Why this one</th><th>Later, not now</th></tr></thead>
+      <tbody>
+        <tr><td class="m">L1</td><td class="m">LiteLLM + Ollama</td><td>One API across providers, so swapping models is a config line and not a refactor.</td><td class="m">vLLM, SGLang, TGI</td></tr>
+        <tr><td class="m">L2</td><td class="m">Docker + Temporal</td><td>Durable execution is the rarest skill here and the easiest to demonstrate convincingly.</td><td class="m">Ray, Firecracker</td></tr>
+        <tr><td class="m">L3</td><td class="m">Postgres + pgvector</td><td>One database for state, queues and vectors. Ship first, shard never.</td><td class="m">Qdrant, Weaviate</td></tr>
+        <tr><td class="m">L4</td><td class="m">LangGraph</td><td>Explicit state machine, real checkpointing, native interrupts. Teaches the model, not a wrapper.</td><td class="m">CrewAI, AutoGen, Agno</td></tr>
+        <tr><td class="m">L5</td><td class="m">MCP python-sdk</td><td>The interop layer everything speaks now. Tools you write once run in any client.</td><td class="m">Composio, Arcade</td></tr>
+        <tr><td class="m">L6</td><td class="m">FastAPI + Next.js</td><td>Streaming and interrupts are the interesting parts, and you control both ends.</td><td class="m">Chainlit, Streamlit</td></tr>
+        <tr><td class="m">L7</td><td class="m">Langfuse + Ragas + OPA</td><td>Self-hostable and OpenTelemetry-native, with evals that run in CI.</td><td class="m">Phoenix, Opik, promptfoo</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:var(--s2);">LangChain is worth knowing as vocabulary &mdash; loaders, retrievers, the expression language &mdash; but build control flow in LangGraph. LangSmith and Langfuse solve the same problem; Langfuse self-hosts and speaks OpenTelemetry, which is the better answer in an interview. Everything here matches the conventions already written in <code>agentic-program/docs/01-conventions.md</code>, so that document stays valid.</p>
+
+  <h3>A note on models</h3>
+  <p class="note" style="margin-top:var(--s1);">Three properties get conflated constantly, and they are independent.</p>
+  <div class="tbl-scroll" style="margin-top:var(--s2);">
+    <table>
+      <thead><tr><th>Property</th><th>What it means</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td class="m">Open weights</td><td>The model itself is open</td><td class="m">Llama, Qwen, Mistral, DeepSeek</td></tr>
+        <tr><td class="m">Local vs hosted</td><td>Where it runs</td><td class="m">your Ollama &harr; someone's API</td></tr>
+        <tr><td class="m">Free vs priced</td><td>Who pays</td><td class="m">Ollama $0 &harr; any API, cents</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:var(--s2);">You can run an <strong>open-weights model on a paid endpoint</strong> &mdash; Groq, Together, Fireworks, OpenRouter, DeepInfra, HF Inference. Open model, someone else's GPU, non-zero cost. So "exercise the cost path" never implies a closed model.</p>
+  <p class="note" style="margin-top:var(--s2);"><strong>Sentinel is model-agnostic and the stack is entirely open source.</strong> The model is one pluggable slot: every call goes through one function and the model name comes from config, so swapping is an environment variable rather than a code change. That is the entire reason L1 exists as a layer. <strong>Use open weights throughout</strong> &mdash; where this plan describes a two-tier split (L1, and the routing half of M8) it means small-local versus large-hosted, not open versus closed. Llama 8B on Ollama for triage, a 70B open-weights model on a priced host for synthesis. Same cost-delta lesson, no closed model anywhere.</p>
+
+  <h3>Repositories to read, not fork</h3>
+  <p class="note" style="margin-top:var(--s1);">Read these for how they structure state and failure. Check the last-commit date before investing time; this ecosystem moves fast.</p>
+  <div class="tbl-scroll" style="margin-top:var(--s2);">
+    <table>
+      <thead><tr><th>Milestone</th><th>Repository</th><th>Read it for</th></tr></thead>
+      <tbody>
+        <tr><td class="m">M1</td><td class="m"><a href="https://github.com/phamquiluan/RCAEval">phamquiluan/RCAEval</a></td><td>Your eval set and your baselines &mdash; 735 cases, 15 published methods to score against</td></tr>
+        <tr><td class="m">M1</td><td class="m"><a href="https://github.com/phamquiluan/awesome-failure-diagnosis">phamquiluan/awesome-failure-diagnosis</a></td><td>The reading list for this whole problem space, curated</td></tr>
+        <tr><td class="m">M1</td><td class="m"><a href="https://github.com/open-telemetry/opentelemetry-demo">open-telemetry/opentelemetry-demo</a></td><td>The system under test, and how real telemetry is shaped</td></tr>
+        <tr><td class="m">M1</td><td class="m"><a href="https://github.com/chaos-mesh/chaos-mesh">chaos-mesh/chaos-mesh</a></td><td>Fault injection primitives you wrap in your CLI</td></tr>
+        <tr><td class="m">M5</td><td class="m"><a href="https://github.com/Tracer-Cloud/opensre">Tracer-Cloud/opensre</a></td><td>The closest prior art. Read it only after M5, then write an ADR on where you differ</td></tr>
+        <tr><td class="m">M2</td><td class="m"><a href="https://github.com/modelcontextprotocol/servers">modelcontextprotocol/servers</a></td><td>The best available examples of tool schema design</td></tr>
+        <tr><td class="m">M3</td><td class="m"><a href="https://github.com/langchain-ai/langgraph">langchain-ai/langgraph</a></td><td>Typed state, checkpointers, interrupts</td></tr>
+        <tr><td class="m">M4</td><td class="m"><a href="https://github.com/microsoft/graphrag">microsoft/graphrag</a> &middot; <a href="https://github.com/getzep/graphiti">getzep/graphiti</a></td><td>Multi-hop retrieval and temporal knowledge graphs</td></tr>
+        <tr><td class="m">M5</td><td class="m"><a href="https://github.com/All-Hands-AI/OpenHands">All-Hands-AI/OpenHands</a></td><td>The most complete open agent product to read end to end</td></tr>
+        <tr><td class="m">M6</td><td class="m"><a href="https://github.com/temporalio/samples-python">temporalio/samples-python</a></td><td>Durable execution, idempotency, resume semantics</td></tr>
+        <tr><td class="m">M7</td><td class="m"><a href="https://github.com/assistant-ui/assistant-ui">assistant-ui/assistant-ui</a> &middot; <a href="https://github.com/vercel/ai">vercel/ai</a></td><td>Streaming tool-call state into a UI</td></tr>
+        <tr><td class="m">M8</td><td class="m"><a href="https://github.com/microsoft/presidio">microsoft/presidio</a> &middot; <a href="https://github.com/open-policy-agent/opa">open-policy-agent/opa</a></td><td>Redaction and policy enforcement at the boundary</td></tr>
+        <tr><td class="m">M9</td><td class="m"><a href="https://github.com/explodinggradients/ragas">explodinggradients/ragas</a> &middot; <a href="https://github.com/promptfoo/promptfoo">promptfoo/promptfoo</a></td><td>Metrics and red-teaming that run in CI</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="demo">
+  <div class="sec-head">
+    <div class="row">
+      <h2>What you demo at the end</h2>
+      <span class="eyebrow">08</span>
+    </div>
+  </div>
+  <div class="panel flag">
+    <h4>Four minutes, in this order</h4>
+    <ol class="steps" style="margin-top:var(--s2);">
+      <li>Inject a fault live with the M1 CLI. Nothing is pre-recorded and nothing is staged.</li>
+      <li>Show the alert land and four agents light up in parallel in the console.</li>
+      <li>Show the ranked hypotheses, each with supporting and contradicting evidence.</li>
+      <li>Reject the top proposal, to show the gate is real and the agent cannot act alone.</li>
+      <li>Kill the orchestrator process. Restart it. The incident resumes exactly where it paused.</li>
+      <li>Open the Langfuse trace and show what the whole incident cost.</li>
+    </ol>
+    <p class="note" style="margin-top:var(--s3);">That sequence answers, without you saying a word about it, every question an interviewer has about orchestration, durability, governance and observability. It is also the reason to build one system rather than fifteen: no fragment can produce this.</p>
+  </div>
+</section>
+
+<section id="alternatives">
+  <div class="sec-head">
+    <div class="row">
+      <h2>Other problem statements worth your time</h2>
+      <span class="eyebrow">09</span>
+    </div>
+    <p>Sentinel is not the only good answer, and you should not take mine on faith. What every option below shares is the one property that actually matters: <strong>verifiable ground truth</strong>. Each has a public benchmark, so you can be wrong in a way you can measure. That is the filter &mdash; not the domain.</p>
+  </div>
+  <div class="tbl-scroll">
+    <table>
+      <thead><tr><th>Domain</th><th>Anchor benchmark</th><th>What it teaches better than Sentinel</th></tr></thead>
+      <tbody>
+        <tr><td class="m">Security incident response</td><td class="m">SIR-Bench &mdash; 794 cases from 129 incident patterns, expert-validated</td><td>The nearest neighbour to Sentinel. Scores investigation <em>depth</em> rather than just the final answer, which is a harder and more interesting target.</td></tr>
+        <tr><td class="m">Policy-aware tool use</td><td class="m"><a href="https://github.com/sierra-research/tau2-bench">sierra-research/tau2-bench</a></td><td>The best available test of human-in-the-loop, policy adherence and multi-turn state. If L4 and L7 are what you most want to learn, this beats Sentinel outright.</td></tr>
+        <tr><td class="m">Coding agent</td><td class="m"><a href="https://openai.com/index/introducing-swe-bench-verified/">SWE-bench Verified</a></td><td>Unit tests are the ground truth, so there is no LLM judge to calibrate and no argument about scoring. The cleanest feedback loop of any option here.</td></tr>
+        <tr><td class="m">Terminal / sysadmin</td><td class="m"><a href="https://github.com/laude-institute/terminal-bench">Terminal-Bench</a> &mdash; 89 human-verified tasks</td><td>Broad tool use and sandboxing under real conditions. Strongest for the L2 runtime layer specifically.</td></tr>
+        <tr><td class="m">Data agents</td><td class="m">DAComp &mdash; full data-intelligence lifecycle</td><td>Closest fit if you are targeting data-engineering roles rather than platform or infrastructure ones.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note" style="margin-top:var(--s2);">On saturation, briefly: RAG document assistants, chat-with-your-PDF, and notebook projects are the crowded end &mdash; they are what tutorials optimise for, because they fit in twenty minutes and need no infrastructure. Agentic orchestration and responsible-AI documentation are the underrepresented, high-signal end. That gap is precisely where M6, M8 and M9 sit, and it is the reason to finish those milestones rather than stopping at M5 when the thing starts working.</p>
+
+  <div class="panel" style="margin-top:var(--s3);">
+    <h4>If you would rather follow scaffolding than self-direct</h4>
+    <p class="note">These cover the same ground with someone else setting the pace. Supplements, not substitutes &mdash; none of them will make you build the durability or governance layers. <a href="https://academy.langchain.com/courses/building-reliable-agents">LangChain Academy, Building Reliable Agents</a> is the closest match to M9 specifically, being entirely about tracing and evals. <a href="https://towardsai.com/academy/agent-engineering/">Towards AI Academy, Agent Engineering</a> covers observability, LLM judges, CI/CD and deployment. <a href="https://www.decodingai.com/p/agentic-ai-engineering-course">Decoding AI, Agentic AI Engineering</a> runs foundations through two end-to-end projects and a capstone.</p>
+  </div>
+</section>
+
+<section id="traps">
+  <div class="sec-head">
+    <div class="row">
+      <h2>Traps</h2>
+      <span class="eyebrow">10</span>
+    </div>
+    <p>The specific ways this plan fails. Most of them are things the feed will actively encourage you to do.</p>
+  </div>
+  <div class="kill">
+    <div><b>Writing a new plan instead of the next milestone</b><span>You already have two plans on disk and one system half-built. A third plan feels like progress and is not. When the feed makes this one look inadequate, open the build log instead and finish M-whatever.</span></div>
+    <div><b>Building bottom-up</b><span>Doing all of L1, then all of L2, then all of L3. You will have four excellent layers and nothing that runs. M0 exists specifically to prevent this.</span></div>
+    <div><b>Skipping M1 to get to the agents</b><span>Without ground truth every later milestone becomes a matter of opinion, and the project quietly turns into a demo. The fault injector is the most important non-agent code in the repo.</span></div>
+    <div><b>Multi-agent theatre</b><span>Four specialists because it sounds impressive. M5 exists to test that claim with numbers. If the swarm does not beat the single agent, cut it and say why.</span></div>
+    <div><b>The demo with no denominator</b><span>One successful run in a video. Interviewers assume the successes are cherry-picked, because they usually are. Fifty replayed faults with an honest pass rate beats it entirely.</span></div>
+    <div><b>Abandoning it because something similar exists</b><span>It does exist &mdash; that is stated up front, with links. You are building to understand how these systems work, and you cannot get that by reading someone else's repo. A category with prior art and a public benchmark is the <em>easiest</em> place to learn, because you can check your answer. Novelty is a research goal, not a learning goal.</span></div>
+    <div><b>Chasing the newest release</b><span>Something will trend next week that appears to obsolete part of this. It will not. The layers are stable; only the logos churn.</span></div>
+  </div>
+</section>
+
+<footer>
+  <p class="note">Start with M0 today. It is eight hours, it contains no intelligence whatsoever, and it is the reason the next nine milestones will hold together.</p>
+  <p class="note" style="margin-top:var(--s2);">Repository references reflect a mid-2026 snapshot; confirm each project is still active before relying on it.</p>
+</footer>
+
+</main>
+</div>
+</div>
+
+<script>
+(function () {
+  var KEY = "sentinel.milestones.v1";
+  var boxes = Array.prototype.slice.call(document.querySelectorAll(".chk input[type=checkbox]"));
+  var tally = document.getElementById("tally");
+  var bar = document.getElementById("bar");
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) { return {}; }
+  }
+  function save(state) {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage unavailable */ }
+  }
+  function render() {
+    var done = boxes.filter(function (b) { return b.checked; }).length;
+    if (tally) { tally.textContent = done + " / " + boxes.length + " shipped"; }
+    if (bar) { bar.style.width = (boxes.length ? (done / boxes.length) * 100 : 0) + "%"; }
+  }
+
+  var state = load();
+  boxes.forEach(function (b) {
+    if (state[b.dataset.id]) { b.checked = true; }
+    b.addEventListener("change", function () {
+      var s = load();
+      if (b.checked) { s[b.dataset.id] = 1; } else { delete s[b.dataset.id]; }
+      save(s);
+      render();
+    });
+  });
+  render();
+
+  var links = Array.prototype.slice.call(document.querySelectorAll(".rail a"));
+  var sections = links
+    .map(function (a) { return document.querySelector(a.getAttribute("href")); })
+    .filter(Boolean);
+
+  if ("IntersectionObserver" in window && sections.length) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) { return; }
+        links.forEach(function (a) {
+          a.classList.toggle("on", a.getAttribute("href") === "#" + en.target.id);
+        });
+      });
+    }, { rootMargin: "-15% 0px -70% 0px" });
+    sections.forEach(function (s) { io.observe(s); });
+  }
+})();
+</script>

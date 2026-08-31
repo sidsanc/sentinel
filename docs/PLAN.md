@@ -2,9 +2,9 @@
 
 One system, ten milestones, all seven layers, production shape.
 
-Transcribed from the Claude artifact of 2026-08-29. The PDF it came from is kept at
-[building-sentinel.pdf](building-sentinel.pdf); this file is the greppable copy and the one
-to edit. Where the repo has already deviated, [../OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md)
+Transcribed from the Claude artifact. The rendered export is kept alongside at
+[building-sentinel.html](building-sentinel.html); this file is the greppable copy and the
+one to edit. Where the repo has already deviated, [../OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md)
 records why — this document is not retro-edited to match what was built.
 
 | | |
@@ -163,8 +163,10 @@ last checkpoint without repeating paid work.
 
 Serving, routing, caching, quotas. Where latency and cost are actually won or lost.
 
-*In Sentinel:* a cheap local model triages and classifies; a frontier model is called only
-for synthesis and postmortems. You measure the cost delta at equal accuracy.
+*In Sentinel:* a small local model triages and classifies; a larger model is called only for
+synthesis and postmortems. You measure the cost delta at equal accuracy. Both are open
+weights — the split is small-local versus large-hosted, **not** open versus closed. See
+[A note on models](#a-note-on-models).
 
 **You know this layer when** you can explain KV cache, continuous batching, and why
 time-to-first-token and inter-token latency need separate budgets.
@@ -372,8 +374,8 @@ interview, is everyone.
 Two things at once, because they are both about control. **Governance:** tool allowlists per
 role enforced by OPA, PII redaction at the boundary, prompt-injection screening on
 everything retrieved — log content is untrusted input — and an append-only audit log of who
-approved what. **Routing:** a cheap local model for triage and classification, a frontier
-model only for synthesis.
+approved what. **Routing:** a small local model for triage and classification, a larger
+hosted model only for synthesis. Both open weights.
 
 The injection screening is not theoretical here. Plant an instruction inside a log line the
 agent will read and prove it does not follow it. Very few portfolios contain that test.
@@ -498,6 +500,34 @@ self-hosts and speaks OpenTelemetry, which is the better answer in an interview.
 
 Everything here matches the conventions already written in
 `agentic-program/docs/01-conventions.md`, so that document stays valid.
+
+### A note on models
+
+Three properties get conflated constantly. They are independent:
+
+| Property | What it means | Example |
+|---|---|---|
+| **Open weights** | the model itself is open | Llama, Qwen, Mistral, DeepSeek |
+| **Local vs hosted** | where it runs | your Ollama ↔ someone's API |
+| **Free vs priced** | who pays | Ollama `$0` ↔ any API, cents |
+
+You can run an **open-weights model on a paid endpoint** — Groq, Together, Fireworks,
+OpenRouter, DeepInfra, HF Inference. Open model, someone else's GPU, non-zero cost. So
+"exercise the cost path" never implies a closed model.
+
+**Sentinel is model-agnostic, and the stack is entirely open source.** The model is one
+pluggable slot: every call goes through `llm.complete()` and the model name comes from
+config, so swapping is an environment variable, never a code change. That is the entire
+reason L1 exists as a layer.
+
+**Use open weights throughout.** Where this plan describes a two-tier split (L1, and the
+routing half of M8), it means *small-local versus large-hosted* — Llama 8B on Ollama for
+triage, a 70B open-weights model on a priced host for synthesis. Same cost-delta lesson,
+no closed model anywhere in the system.
+
+> The M0 scaffold shipped with `primary_model = "anthropic/claude-sonnet-5"`. That was a
+> careless default, not a design decision, and it is why the primary path never executed —
+> every early run failed over to the local fallback. Corrected; see `OPEN_QUESTIONS.md`.
 
 ### Repositories to read, not fork
 
