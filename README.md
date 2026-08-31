@@ -30,7 +30,7 @@ flowchart LR
 ## Quickstart
 
 ```bash
-cp .env.example .env          # add a real ANTHROPIC_API_KEY (optional — see below)
+cp .env.example .env          # add a real GROQ_API_KEY (optional — see below)
 make up                       # Postgres + Jaeger + API + migrations
 make smoke                    # send one alert
 make trace                    # trace UI at :16686
@@ -39,7 +39,11 @@ make trace                    # trace UI at :16686
 Without any API key it still runs, provided `ollama pull llama3.2` has been done: the
 primary model fails and the fallback answers. That is worth watching once — check
 `gen_ai.response.model` on the `llm.complete` span and you will see it say `ollama/...`
-when you asked for Anthropic. Most people never see their failover actually fire.
+when you asked for Groq. Most people never see their failover actually fire.
+
+Both models are open weights. The split is large-hosted against small-local, not open
+against closed — an open model on a priced endpoint is what makes the cost path real.
+Swapping either is an environment variable, never a code change.
 
 Tests run in the container against the compose Postgres:
 

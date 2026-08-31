@@ -5,6 +5,33 @@ Conventions require a note here whenever this repo deviates from
 
 ---
 
+## Correction: the primary model default was a closed model, by accident
+
+**What shipped:** `primary_model = "anthropic/claude-sonnet-5"` in `config.py`.
+
+**Why that was wrong:** it was a careless default rather than a decision. Nothing in the
+plan called for a closed model, and the whole point of L1 is that the model is a pluggable
+slot. Worse, it is the reason the primary path never executed once: with no
+`ANTHROPIC_API_KEY` present, every M0 run failed over to the local fallback, so the
+non-zero cost branch of `_extract_cost` was never exercised against a real response.
+
+**What it is now:** `groq/llama-3.3-70b-versatile`, with `ollama/llama3.2` still the
+fallback. Both are open weights.
+
+**The distinction that matters:** open-weights, local-vs-hosted, and free-vs-priced are
+three independent properties and get conflated constantly. An open model on a priced
+endpoint is what exercises the cost path — reaching for a closed model to get a non-zero
+number was never necessary. The split in this system is large-hosted against small-local,
+not open against closed.
+
+**What is lost:** nothing structural. Answer quality is explicitly not measured at M0, and
+the model name is one environment variable.
+
+**Status:** decided. Applies to M8 routing too, where "cheap versus frontier" should be
+read as small-local versus large-hosted.
+
+---
+
 ## Deviation: Jaeger at M0, not Langfuse
 
 **Convention/plan said:** traces to Langfuse from M0.

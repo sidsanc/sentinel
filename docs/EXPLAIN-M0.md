@@ -137,8 +137,8 @@ if there are five call sites:
 
 **What is LiteLLM?** An adapter. Providers all have different SDKs and different response
 shapes. LiteLLM gives you one function and one shape, and you name models as
-`"provider/model"`. Swapping Anthropic for a local model becomes an environment variable
-instead of a code change.
+`"provider/model"`. Swapping a hosted model for a local one becomes an environment
+variable instead of a code change.
 
 **Errors.** Providers raise many exception types. `llm.py` sorts them into exactly two:
 
@@ -243,7 +243,7 @@ the rows above it.
 ## 6. Check it yourself
 
 ```bash
-cp .env.example .env      # then put a real ANTHROPIC_API_KEY in it
+cp .env.example .env      # then put a real GROQ_API_KEY in it
 make up                   # Postgres + Jaeger, then migrations
 make dev                  # in a second terminal
 make smoke                # send one alert
@@ -257,7 +257,7 @@ You should get JSON back with a hypothesis, a token count, and
    of the total time is the model call. It will be nearly all of it.
 2. Run `make smoke` twice with the *same* `run_id` and confirm the second reply says
    `"deduplicated": true` and the cost did not double.
-3. Break `ANTHROPIC_API_KEY` on purpose, make sure `ollama pull llama3.2` has been run, and
+3. Break `GROQ_API_KEY` on purpose, make sure `ollama pull llama3.2` has been run, and
    send another alert. It should still answer — from the fallback. Check the `model` field
    in the response to confirm which one replied.
 

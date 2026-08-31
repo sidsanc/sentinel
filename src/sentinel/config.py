@@ -25,7 +25,8 @@ class Settings(BaseSettings):
     traces_enabled: bool = True
 
     # The model layer. Two entries, so failover is real and not theoretical.
-    primary_model: str = "anthropic/claude-sonnet-5"
+    # Both are open weights: the split is large-hosted vs small-local, not open vs closed.
+    primary_model: str = "groq/llama-3.3-70b-versatile"
     fallback_model: str = "ollama/llama3.2"
 
     # Both of these are deliberate. An unbounded generation is a bug, and a call with no
