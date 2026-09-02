@@ -1,4 +1,4 @@
-.PHONY: help up down migrate dev-host logs test test-docker lint fmt typecheck check smoke trace clean
+.PHONY: help up down migrate dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
 
 help:
 	@echo "make up        start Postgres + Jaeger + API, then run migrations"
@@ -6,7 +6,8 @@ help:
 	@echo "make smoke     POST one alert and print the response"
 	@echo "make trace     open the Jaeger UI"
 	@echo "make test      run the test suite (starts its own Postgres container)"
-	@echo "make check     lint + typecheck + test, i.e. what CI runs"
+	@echo "make check-docker  lint + typecheck + tests, all in the container"
+	@echo "make check     same, host-native (needs a host that can load native DLLs)"
 	@echo "make down      stop containers"
 
 up:
@@ -64,7 +65,16 @@ fmt:
 typecheck:
 	uv run mypy --strict src
 
+typecheck-docker:
+	docker compose run --rm --no-deps app mypy --strict src
+
+# Host-native. Works on Linux/CI and on Windows machines without Application Control.
 check: lint typecheck test
+
+# Everything that can run in the container runs there. Use this on Windows hosts where
+# Application Control blocks unsigned native DLLs (it blocks both tiktoken, which LiteLLM
+# imports, and the mypy binary itself). Same checks, same results.
+check-docker: lint typecheck-docker test-docker
 
 clean:
 	docker compose down -v

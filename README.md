@@ -59,8 +59,15 @@ import on the host at all — use `make test-docker` there.
 
 > You can point at the trace and state the cost of that single request in dollars.
 
+**Met.** One request on `groq/openai/gpt-oss-120b`, 146 in / 260 out tokens:
+**178 microdollars ($0.000178), 811 ms** — the same three numbers in the API response,
+the `investigations` row, and the `llm.complete` span in Jaeger.
+
 `make smoke` returns `total_cost_microdollars`; 1,000,000 = $1.00. Cost is stored as an
 integer because summing floats loses cents across a benchmark run.
+
+Both models are open weights. The split is large-hosted (Groq) versus small-local
+(Ollama) — not open versus closed. See `docs/PLAN.md` § *A note on models*.
 
 ## Invariants under test
 
@@ -87,11 +94,11 @@ make check     # lint + mypy --strict + tests
   belongs with durable execution at M6, not scattered through the handler.
 - No authentication. Do not expose this to an untrusted network.
 - Traces go to Jaeger, not Langfuse. See `OPEN_QUESTIONS.md` for why, and when that changes.
-- **The non-zero cost path has not been exercised live.** Every run so far used the free
-  local fallback, so `cost_microdollars` has only ever been 0 outside the tests. Run once
-  with a real hosted key before treating the M0 gate as fully met — see `BUILD_LOG.md`.
 - Classification of "all fallbacks failed" is a message-matching heuristic, because
   LiteLLM discards the typed exception in that path. Documented in `llm.py`.
+- A broken primary model is invisible from the outside: the fallback absorbs it and the
+  request still returns `200`. Only the `model` field in the response reveals it. There is
+  no alert on "primary is down" — that belongs with the governance layer at M8.
 
 ## Where this is going
 

@@ -84,14 +84,100 @@ Run against the real stack, not just the test suite:
 
 ### Not yet done
 
-- **The non-zero cost path is unexercised.** Every run so far used the free local model,
-  so `cost_microdollars` has only ever been 0 in a live run. It is proven in tests via
-  the fake, but `_extract_cost` against a real hosted response has not run. Do this first
-  with a real `ANTHROPIC_API_KEY` — it is the actual M0 gate.
-- `mypy --strict` and `ruff` run on the host, not in the container. Fine today; fold into
-  CI at M9.
+- **The non-zero cost path is unexercised.** Every run this session used the free local
+  model. *(Closed 2026-08-30 — see the next entry.)*
+- `mypy --strict` and `ruff` run on the host, not in the container. *(Changed 2026-08-30:
+  the host can no longer run mypy at all; `make check-docker` now runs everything in the
+  container.)*
+
+---
+
+## 2026-08-30 — M0 gate closed
+
+### What broke
+
+**Groq's published model list is stale, and I trusted it.** The config was set to
+`groq/llama-3.3-70b-versatile` — a string taken from memory, then "verified" by reading
+Groq's docs page, which lists it as a production model. The live API disagreed:
+
+```
+litellm.NotFoundError: GroqException - The model `llama-3.3-70b-versatile`
+does not exist or you do not have access to it.
+```
+
+Querying `GET https://api.groq.com/openai/v1/models` with the real key showed **no Llama
+models available at all**. The docs page lags the API.
+
+The lesson is narrower than "check the docs": **an authoritative answer comes from the
+API you are about to call, not from prose about it.** One curl against `/models` would
+have caught this before it was ever committed. Worth remembering at M2, when four MCP
+servers start hard-coding assumptions about Prometheus, Loki, Tempo and git APIs.
+
+Switched to `groq/openai/gpt-oss-120b` — Apache-2.0 open weights, despite the org name
+in the identifier. `qwen/qwen3.8-27b` was the alternative if the naming ever causes
+confusion. Both are open weights; the open/closed split is unchanged.
+
+**Silent-failure note:** this bug was invisible from the outside. Every request returned
+`200 OK` with a plausible hypothesis, because the fallback quietly absorbed it. Only the
+`model` field gave it away. Any check that asserts "did it return 200" would have passed
+while the primary was completely broken.
+
+### The M0 gate — met
+
+Same `run_id` verified in three independent places:
+
+| Source | model | cost (µ$) | latency |
+|---|---|---|---|
+| API response | `openai/gpt-oss-120b` | 178 | 811 ms |
+| Postgres `investigations` | `openai/gpt-oss-120b` | 178 | 811 ms |
+| Jaeger `llm.complete` span | `openai/gpt-oss-120b` | 178 | 811 ms |
+
+> **You can point at the trace and state the cost of that single request in dollars:
+> $0.000178.** Gate met.
+
+Also closed by the same run: **the primary path executed for the first time.** Every
+prior run went primary-fails → fallback-answers, so the happy branch of `complete()` had
+never returned. `gen_ai.request.model` = `groq/openai/gpt-oss-120b` and
+`gen_ai.response.model` = `openai/gpt-oss-120b` now differ only by the provider prefix,
+rather than by a whole different model.
+
+The fallback path needs no re-proving — it is the most-exercised path in the repo, having
+served every single run before this one.
+
+### Latency, worth noticing early
+
+| Model | latency |
+|---|---|
+| `ollama/llama3.2` (local, CPU) | 39,279 ms |
+| `openai/gpt-oss-120b` (Groq) | 811 ms |
+
+**48× faster.** At M5 the supervisor fans out to four specialists; at ~39 s each, a local
+primary makes the swarm unusable and the M5 cost/quality comparison untakeable. This is a
+second, independent argument for hosted-primary / local-fallback beyond the cost path.
+
+### Also this session
+
+- Application Control began blocking the **mypy binary** on the host too (it previously
+  only blocked `tiktoken`). Added `make typecheck-docker` and `make check-docker` so the
+  whole check suite runs in the container. `make check` stays for Linux and CI.
+- `make` is now installed, so the documented interface works end to end. `make up` →
+  `make check-docker` → `make smoke` all verified from a clean state.
+
+### Status against the Definition of Done
+
+| Gate | State |
+|---|---|
+| 1 — It runs | **Pass.** Clean `make up`, migrations, health, smoke. |
+| 2 — It is correct | **Pass.** 7 tests, 0 skips, all invariants break-verified. |
+| 3 — It is measured | **Pass for M0.** Cost per request captured and cross-checked in three places. No `bench/` target until M3 produces an accuracy score. |
+| 4 — Someone else can use it | **Pass.** |
+| 5 — It is recorded | **Pass.** |
+
+**M0 is done.**
 
 ### Next
 
-1. Add a real `ANTHROPIC_API_KEY` and confirm a non-zero cost end to end.
-2. Then M1 — decide the RCAEval subset first (see `OPEN_QUESTIONS.md`).
+1. M1 — decide the RCAEval subset first (see `OPEN_QUESTIONS.md`). Leaning: one
+   dataset, the OTel-Demo-derived one, for continuity with the live cluster.
+2. Before writing any M2 tool, curl the API it wraps and confirm the response shape.
+   See the Groq lesson above.
