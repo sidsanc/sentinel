@@ -6,25 +6,30 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-10-12 · by Claude Opus 5.5 (Claude Code)
+**Last updated:** 2026-10-15 · by Claude Opus 5 (Claude Code)
 
 ## Where we are
 
-**The plan is now v2** (`docs/PLAN.md`, D-008): eleven milestones, verified recovery as the
-primary score, a governed state ledger, and a cloud milestone (M8). v1 is in
-`docs/PLAN-v1.md`. Only docs changed; no code.
+**The plan is v2** (`docs/PLAN.md`, D-008): eleven milestones, verified recovery as the
+primary score, a governed state ledger, and a cloud milestone at M8. v1 is kept at
+`docs/PLAN-v1.md`.
 
-**M0 is complete.** All five DoD gates pass. The gate — "point at the trace and state the
-cost of that request in dollars" — is met at **$0.000178**, cross-checked in the API
-response, the `investigations` row, and the Jaeger span.
+**M0 is complete**, and now honestly so — all five DoD gates pass, including Gate 5, which
+was previously claimed but unmet (the repo had no `CLAUDE.md`). The M0 gate is met at
+**$0.000178**, cross-checked in the API response, the `investigations` row and the Jaeger
+span.
 
-**M1 has not started.** Under v2 it also builds the SLO recovery oracle.
+**The tree is clean.** Six weeks of uncommitted work landed in eight commits on 2026-10-15.
+
+**M1 has not started.** No v2 code exists: `src/harness/`, `mcp/`, `chaos/`, `console/`,
+`deploy/` and `.github/workflows/` are all still absent.
 
 ## What runs
 
 ```bash
 make up            # Postgres + Jaeger + API, then migrations
-make check-docker  # lint + mypy --strict + 7 tests   <- use this, not `make check`
+make check-docker  # lint + mypy --strict + preflight + 7 tests   <- use this, not `make check`
+make preflight     # do the configured models actually exist?
 make smoke         # one alert end to end
 make trace         # Jaeger UI at :16686
 ```
@@ -33,37 +38,45 @@ make trace         # Jaeger UI at :16686
 
 - **Use `make check-docker`, not `make check`.** Windows Application Control blocks
   `tiktoken` (imported by LiteLLM) and the `mypy` binary on the host. The container is
-  unaffected. `make check` is for Linux/CI.
-- **Docker Desktop is often not running.** Start it and wait ~80s before `make up`.
+  unaffected; `make check` is for Linux and CI.
+- **Docker Desktop is usually not running.** Start it and allow ~20–80 s before `make up`.
 - **A dead primary model is invisible.** The fallback absorbs it and you still get
-  `200 OK`. Always check the `model` field in the response, never just the status code.
-  Run `make preflight` to catch this before it bites.
+  `200 OK`. Check the `model` field in the response, never the status code. `make preflight`
+  catches it first.
+- **Test the clean-clone path with `.env` renamed.** A default that is always overridden is
+  never exercised — that is exactly how the dead model survived six weeks in `config.py`.
 - `.env` is gitignored and holds `GROQ_API_KEY`. `.env.example` lists every variable.
-- Two agents work in this repo (Claude Code, Cursor). Record which one made a change in
-  `DECISIONS.md` — an unattributed change already shipped a broken model once.
+- More than one agent works in this repo. Record which, in `DECISIONS.md` — an
+  unattributed, unverified change already shipped a broken model once (D-005).
 
 ## In progress
 
-Uncommitted changes from 2026-09-01 are still in the tree (Makefile, `llm.py`, `api.py`,
-`migrate.py`, tests, `OPEN_QUESTIONS.md`, plus untracked `CONSTRAINTS.md`, `DECISIONS.md`,
-`HANDOVER.md`, `ROLLBACK.md`, `src/sentinel/preflight.py` and `migrations/001_init.down.sql`). They predate v2. Review and commit them on their own before any v2 work.
-The v2 doc changes (2026-10-12) are also uncommitted.
+Nothing. Clean tree, M0 closed, v2 committed.
 
 ## Next
 
-1. Commit the 2026-09-01 changes, then the v2 plan, as separate commits.
-2. **M1** — decide the RCAEval subset and the SLO thresholds for the recovery oracle
-   (`OPEN_QUESTIONS.md`). Leaning: the OTel-Demo-derived subset, for continuity with the
-   live cluster.
-2. Before writing any M2 tool, `curl` the API it wraps and confirm the response shape.
-   See the Groq lesson in `BUILD_LOG.md`.
+1. **Settle the two decisions that block M1**, both in `OPEN_QUESTIONS.md`:
+   - the RCAEval subset — leaning the OTel-Demo-derived one, for continuity with the live
+     cluster;
+   - **the SLO thresholds for the recovery oracle** — error rate and p95 latency over what
+     window. These define the primary score, so they are the most consequential numbers in
+     v2. Too tight and natural noise reads as an outage; too loose and a bad fix passes.
+2. **M1 — the ruler.** k3d + the OpenTelemetry demo + Prometheus/Loki/Tempo/Collector; a
+   Chaos Mesh injector over six fault classes; the recovery oracle; the `ground_truth`
+   ledger; the RCAEval loader. Gate: for every fault class the probe detects breakage *and*
+   recovery reliably over five injections.
+3. M1 draws the first `src/harness/` seam — the oracle and eval scaffolding are harness, the
+   injector is domain. `src/harness/` must never import from `src/sentinel/`.
+4. Before writing any M2 tool, `curl` the API it wraps and confirm the response shape. See
+   the Groq lesson in `BUILD_LOG.md`.
 
 ## Read these first, in this order
 
 | File | For |
 |---|---|
+| `CLAUDE.md` | The working agreement; loads automatically |
 | `docs/EXPLAIN-M0.md` | How the current system works, from first principles |
-| `docs/PLAN.md` | The ten milestones and the seven layers |
+| `docs/PLAN.md` | The eleven milestones and the seven layers (v2) |
 | `CONSTRAINTS.md` | What you must not do |
 | `DECISIONS.md` | Why things are the way they are, and who decided |
 | `ROLLBACK.md` | How to undo what you are about to do |

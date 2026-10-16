@@ -181,3 +181,71 @@ second, independent argument for hosted-primary / local-fallback beyond the cost
    dataset, the OTel-Demo-derived one, for continuity with the live cluster.
 2. Before writing any M2 tool, curl the API it wraps and confirm the response shape.
    See the Groq lesson above.
+
+---
+
+## 2026-10-15 — Reconciling the repo to plan v2
+
+No feature work. Six weeks of uncommitted change were sitting in the tree in two
+generations, and reading them surfaced two things that were wrong rather than merely stale.
+
+### What broke
+
+**1. `config.py` still defaulted to the dead model.** D-006 chose
+`groq/openai/gpt-oss-120b` on 2026-08-30 and the fix was applied to `.env` and
+`.env.example` — but never to `config.py`, whose default stayed
+`groq/llama-3.3-70b-versatile`. Groq's API does not serve that model.
+
+It worked only because `.env` is loaded and `.env` is gitignored. **A fresh clone got the
+dead model.** Proven by removing `.env` and running preflight:
+
+```
+FAIL  primary   groq/llama-3.3-70b-versatile  (NOT listed by the provider)   exit=1
+OK    primary   groq/openai/gpt-oss-120b      (listed by the provider)       exit=0
+```
+
+The general lesson, which is not "remember to update config": **a default that is always
+overridden is never exercised.** The clean-clone path has to be run with local overrides
+removed, or it is not the clean-clone path. That check is now in the verification list.
+
+**2. The 2026-08-30 entry claimed all five gates pass. Gate 5 was not met.** Gate 5
+requires "the `CLAUDE.md` checklist in the repo is up to date", and this repo had no
+`CLAUDE.md` at all — so that box was unsatisfiable, not satisfied. Corrected by writing one,
+which also fixes the underlying problem: nothing auto-loaded `CONSTRAINTS.md`,
+`DECISIONS.md` or `ROLLBACK.md`. They were read only if someone remembered.
+
+**3. The kfc spec-workflow was vendored and never used.** Surveyed before deciding whether
+to run it. Every file still carried its 2026-07-31 download timestamp; `.claude/specs/` was
+never created; nothing referenced it. It mandates Jest and TypeScript in a Python repo,
+requires a mock strategy where `CONSTRAINTS.md` forbids mocking the datastore, marks tasks
+done without running anything, and bans exactly the deploy and end-to-end tasks the
+definition of done requires. Reverted (D-009).
+
+### The v2 pivot, recorded
+
+D-008 (2026-10-12) moved the finish line from diagnosis accuracy to **verified recovery**:
+the agent executes an approved fix and an independent SLO probe confirms it, rolling back
+otherwise. Plus a governed state ledger, enforcement via Kubernetes RBAC and a held-out
+referee rather than prompts, and a cloud/GitOps milestone. Ten milestones to eleven,
+~142 to ~166 hours. M0 unaffected; RCAEval demoted to the secondary score.
+
+The structural reason it is better: **the oracle is not the agent.** Two hard signals —
+injected cause, probe verdict — and no LLM judge anywhere in the primary metric.
+
+### Committed
+
+Eight commits, one logical change each: the config fix; the four collaboration documents;
+preflight; prompt versioning on spans; the migration-runner `.down.sql` filter; plan v2;
+`CLAUDE.md`; the kfc revert.
+
+### Status
+
+M0 remains done, now honestly: all five gates pass including Gate 5. The tree is clean.
+No v2 code exists yet — `src/harness/`, `mcp/`, `chaos/`, `console/` and `deploy/` are all
+still absent.
+
+### Next
+
+M1 — the ruler. Two decisions block it, both in `OPEN_QUESTIONS.md`: the RCAEval subset
+(leaning: the OTel-Demo-derived one) and **the SLO thresholds for the recovery oracle**,
+which are the most consequential numbers in v2 because they define the primary score.
