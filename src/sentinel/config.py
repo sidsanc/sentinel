@@ -26,7 +26,10 @@ class Settings(BaseSettings):
 
     # The model layer. Two entries, so failover is real and not theoretical.
     # Both are open weights: the split is large-hosted vs small-local, not open vs closed.
-    primary_model: str = "groq/llama-3.3-70b-versatile"
+    # Verified against Groq's live /v1/models list, not its docs page — see DECISIONS.md
+    # D-006. `make preflight` re-checks this; a dead primary is invisible at runtime
+    # because the fallback answers and the request still returns 200.
+    primary_model: str = "groq/openai/gpt-oss-120b"
     fallback_model: str = "ollama/llama3.2"
 
     # Both of these are deliberate. An unbounded generation is a bug, and a call with no
