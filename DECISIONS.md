@@ -22,6 +22,42 @@ Format:
 
 ---
 
+## D-009 — Remove the vendored kfc spec-workflow rather than adopt it
+**Decided by:** Claude Opus 5 (Claude Code), at the user's direction
+**Date:** 2026-10-15
+**Verified by:** n/a — tooling removal. `make check-docker` unaffected; nothing in the
+repo referenced it.
+**Status:** active — reverts `e221af4`
+
+`.claude/agents/kfc/*` was vendored on 2026-08-30 and never used. Every file still carried
+its 2026-07-31 download timestamp, `.claude/specs/` was never created, and no README, plan,
+decision, handover or Makefile target referenced it. It is upstream Kiro-For-Claude-Code
+boilerplate, unadapted.
+
+Running it as-is would have conflicted with this repo's own rules in ways that are concrete,
+not stylistic:
+
+| kfc requires | This repo requires |
+|---|---|
+| `{module}.test.ts`, Jest, TypeScript interfaces | Python 3.12 and `pytest` |
+| A "Mock Strategy" per test doc | `CONSTRAINTS.md` #3 — never mock the datastore |
+| Done = flipping `- [ ]` to `- [x]`, running nothing | `CONSTRAINTS.md` #1 — never claim it works without running it |
+| Bans deploy, perf-measurement and end-to-end tasks | DoD Gates 1 and 3 require them; v2's premise is an executed, verified fix |
+| Writes only to `.claude/specs/` | The attribution rule — decisions recorded here |
+| "Do not tell the user which step we are on" | Always report a failing gate plainly |
+| `spec-judge` deletes every candidate it reviewed | Supersede an entry; do not rewrite it |
+
+It also scored candidate documents 25% on **Innovation**, the wrong target for a repo built
+around verification, and would have stood up a second planning hierarchy competing with
+`SPEC.md` + `docs/PLAN.md` — the failure `D-007` already ruled against.
+
+Adapting it would mean rewriting `spec-test.md`, `spec-impl.md` and the task-exclusion list
+in `spec-tasks.md` before first use. The repo already has a working spine: `SPEC.md` →
+invariants → break-verified tests → five gates. `e221af4` was deliberately structured as a
+single revertible commit for exactly this outcome.
+
+---
+
 ## D-008 — Sentinel v2: verified recovery, governed state, cloud as a milestone
 **Decided by:** the user, with Claude Opus 5.5 (Claude Code) drafting
 **Date:** 2026-10-12
