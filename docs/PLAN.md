@@ -1,101 +1,108 @@
-# Building Sentinel — the plan of record
+# Building Sentinel — the plan of record, v2
 
-One system, ten milestones, all seven layers, production shape.
+One system, eleven milestones, all seven layers, production shape — from the model call to
+the cloud cluster.
 
-Transcribed from the Claude artifact. The rendered export is kept alongside at
-[building-sentinel.html](building-sentinel.html); this file is the greppable copy and the
-one to edit. Where the repo has already deviated, [../OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md)
-records why — this document is not retro-edited to match what was built.
+v1 is kept at [PLAN-v1.md](PLAN-v1.md). Where the repo deviates from this document,
+[../OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md) records why; this file is not retro-edited to
+match what was built. Why v2 exists is in `DECISIONS.md` (D-008).
 
 | | |
 |---|---|
-| What it is | Agentic incident commander |
-| Milestones | M0 – M9 |
-| Effort | ~142 hrs total |
-| Scored against | RCAEval, 735 real cases |
+| What it is | An always-on operator for a Kubernetes service: diagnoses, fixes with approval, proves the fix worked |
+| Milestones | M0 – M10 (M0 done) |
+| Effort | ~166 hrs total |
+| Primary score | Verified recovery rate on live injected faults |
+| Secondary score | Diagnosis accuracy on RCAEval, next to its 15 published baselines |
+
+---
+
+## 0. What changed from v1, and why
+
+v1 was a good plan aimed at the wrong finish line. Its centre of gravity was *diagnosis*:
+rank root-cause hypotheses, score them against RCAEval, stop at a proposed fix. That makes
+the hard part of the system a classifier, and the category is crowded with classifiers
+(HolmesGPT is a CNCF sandbox project; opensre, ongrid, Datadog Bits AI, Cleric).
+
+v2 moves the finish line to **the service is healthy again, and the agent can prove it**:
+
+1. **Act and verify, not just propose.** The agent proposes a remediation, a human approves
+   it, the agent executes it, and an independent probe confirms the SLO recovered. If it
+   did not, the agent rolls back. The score is *verified recovery*, not *top-1 hypothesis*.
+2. **Governed persistent state.** An always-on agent accumulates state: incident memories,
+   learned runbook steps, standing approvals, credentials, commitments. A 2026 survey of
+   435 papers (arXiv 2606.30306) finds the field is good at accumulating and retrieving
+   state and poor at governing, recovering or relinquishing it. Every piece of state
+   Sentinel writes carries authority, provenance and a rollback path.
+3. **Enforcement outside the model.** What the agent may do is enforced by Kubernetes RBAC
+   and policy, not by its prompt. Any change to its own runbooks or prompts is promoted only
+   by a referee scoring it on faults the agent never saw — the idea built as Custos at the
+   2026-10-11 MongoDB hackathon, folded in here as a component.
+4. **The cloud and the pipeline are part of the system.** Terraform, a managed Kubernetes
+   cluster, Helm, GitOps and CI arrive as a milestone, because the agent's job is operating
+   a cluster — so the infrastructure is load-bearing, not decoration.
+5. **A reusable platform, with the seams marked.** Model gateway, agent runtime, telemetry
+   pipeline, eval harness and referee are built as a separate package inside this repo, so a
+   second project can reuse them. They are extracted only when that second project exists.
+
+RCAEval stays, demoted to the secondary score for the diagnosis step: it is still the only
+way to put a number beside published baselines.
 
 ---
 
 ## 1. What you are building
 
-Sentinel watches a live microservice deployment. When something breaks, it triages the
-alert, fans out to specialist agents that read metrics, logs, traces and recent code changes
-in parallel, forms competing root-cause hypotheses ranked by evidence, and proposes a
-remediation it is **never permitted to execute** without a human approving it.
+Sentinel watches a live microservice deployment — the OpenTelemetry demo shop — running on
+Kubernetes. When a fault fires, it triages the alert, fans out specialist agents over
+metrics, logs, traces, Kubernetes state and recent deploys, ranks competing root causes by
+evidence, and proposes a remediation. A human approves or rejects it in a web console. On
+approval, Sentinel executes the fix through a narrowly-scoped Kubernetes service account,
+then waits for an independent health probe to confirm the service recovered — and rolls
+back if it did not. Everything it learns is written to a governed state ledger.
 
-### Why this system and not a chatbot
+### Why this system works for learning every layer
 
-- **You know the right answer.** You inject the fault, so you have ground truth. Every
-  milestone can be scored against it. This is the single most important property, and
-  almost no portfolio project has it.
-- **It generates its own data.** No dataset to license, scrape or clean. Run the chaos
-  injector and telemetry appears.
-- **Every layer is load-bearing.** The agent touches production, so approval gates and
-  audit logs are the product, not decoration bolted on at the end.
-- **The multi-agent part is genuine.** Four specialists reading four different telemetry
-  sources in parallel, then a real join and ranking step — not one prompt called in a loop
-  with role names attached.
+- **You know the right answer.** You inject the fault, so you know the cause, and the
+  health probe tells you whether the fix worked. Two hard signals, no LLM judge needed.
+- **Actions have consequences.** The agent changes a running system, so permissions,
+  approval, durability, rollback and audit are the product, not decoration.
+- **Kubernetes is the subject, not just the host.** Infrastructure work is required by the
+  problem, which is why cloud and DevOps belong in this plan at all.
+- **The multi-agent split is genuine.** Five telemetry sources read in parallel, then a real
+  join, then an actor that is deliberately separate from the investigators.
+- **It generates its own data.** Run the injector and telemetry appears.
 
-### What it is made of, all open source
+### What it is made of
 
-- `open-telemetry/opentelemetry-demo` — a realistic polyglot microservice shop that emits
-  genuine traces, metrics and logs.
-- k3d for a local cluster; Prometheus, Loki and Tempo as the telemetry backends.
-- `chaos-mesh/chaos-mesh` to inject latency, pod kills, network partitions and CPU
-  pressure on demand.
-- A git repo of deliberately bad deploys, so the change-correlation agent has something
-  true to find.
-- Your own MCP servers over each telemetry source — the part you will reuse in every
-  future project.
+- `open-telemetry/opentelemetry-demo` — the system under operation.
+- k3d locally, then a managed cluster (EKS by default, GKE as the alternative) — M8.
+- Prometheus, Loki, Tempo and an OpenTelemetry Collector for telemetry.
+- `chaos-mesh/chaos-mesh` to inject faults on demand.
+- A git repo of deliberately bad deploys for the change-correlation agent.
+- Your own MCP servers over each telemetry source and the Kubernetes API.
 
-### Prior art — read this before you build
+### Prior art
 
-This category already exists and you should know that going in. `Tracer-Cloud/opensre` is
-an Apache-2.0 AI-SRE framework doing much the same shape — alert ingest, context assembly,
-hypothesis framing, parallel investigation, hypothesis evaluation — with 60+ integrations
-and scored synthetic RCA suites. It is public alpha. `swapnildahiphale/OpenSRE` is a
-separate memory-first take built around episodic memory and a knowledge graph. Commercial
-products exist too.
-
-This is an advantage, not a problem. You are building to learn, and having a real
-implementation to compare your architecture against is worth more than an empty field where
-you never find out whether your design was reasonable. **The instruction is: do not read
-them before M5**, then read them carefully and write an ADR on where your graph differs and
-which choice was better. Do not fork either one — you would skip every layer this plan
-exists to teach.
-
-### How this replaces the other two plans
-
-The fifteen-project program in `agentic-program/` teaches the same layers by building
-fifteen disconnected things, which is why it reads as confusing: nothing composes, so
-nothing sticks. This is the same material as one system, where each milestone visibly
-depends on the last. Two pieces of that program are still worth keeping and are folded in
-below — the durable task store idea lands in M6, and its five definition-of-done gates
-become the milestone gate used throughout. `Leap10X/` is a different domain but the same
-architecture; if you would rather keep it as the vehicle, this milestone spine maps onto it
-directly, because the milestones are shaped by layer, not by domain.
+`HolmesGPT` (CNCF sandbox, ~3.6k★) is the most prominent open-source SRE agent;
+`Tracer-Cloud/opensre` is the closest in architecture. **Read neither before M5**, then
+write an ADR on where your design differs. Neither centres verified recovery or governed
+state, which is the reason this plan exists.
 
 ---
 
-## 2. The seven layers, and where each one arrives
+## 2. The seven layers, and where each becomes load-bearing
 
-The original list had six. The seventh — the one most roadmaps drop and most production
-systems live or die on — is **Memory, Data & Retrieval**. It sits between the runtime and
-orchestration: what the agent knows, how it recalls, and how facts get in.
-
-Note the structure. Observability and governance is **not a layer stacked on top**; it is a
-spine touching every other layer. Draw it that way in your own architecture diagrams and
-you will already be ahead of most candidates.
+Observability and governance is the spine, not a layer on top.
 
 ```mermaid
 flowchart TB
   L6["L6 Applications — M7"]
-  L5["L5 Tooling and Enrichment — M2"]
-  L4["L4 Orchestration — M3, deepens M5"]
-  L3["L3 Memory, Data and Retrieval — M4"]
-  L2["L2 Agent Runtime and Infrastructure — M6"]
-  L1["L1 Foundation Model Infrastructure — thin M0, real M8"]
-  L7["L7 Observability and Governance — M0, M8, M9"]
+  L5["L5 Tooling — M2, write tools at M6"]
+  L4["L4 Orchestration — M3, deepens M5, M6"]
+  L3["L3 Memory, Data and governed state — M4"]
+  L2["L2 Runtime and infrastructure — M6, cloud at M8"]
+  L1["L1 Model infrastructure — thin M0, real M9"]
+  L7["L7 Observability and governance — M0, M1, M9, M10"]
   L6 --- L5 --- L4 --- L3 --- L2 --- L1
   L7 --- L6
   L7 --- L4
@@ -103,466 +110,291 @@ flowchart TB
   L7 --- L1
 ```
 
-### L6 — Applications · arrives M7
-
-The surface a human touches. Streaming, interruption, approval, and the ability to watch
-what the agent is doing mid-run.
-
-*In Sentinel:* an incident console showing live agent status, the evidence each specialist
-found, ranked hypotheses, and the approve / reject / edit control.
-
-**You know this layer when** the UI streams tokens and tool-call status, and a user can
-interrupt a run and resume it.
-
-### L5 — Tooling & Enrichment · arrives M2
-
-The hands of the agent. Typed tool schemas, MCP servers, retries, timeouts, allowlists.
-Most agent failures are tool failures wearing a costume.
-
-*In Sentinel:* MCP servers over Prometheus, Loki, Tempo, Kubernetes and git. Read-only by
-default; write tools exist but demand an approval token.
-
-**You know this layer when** every tool has a typed schema, an idempotency key, a retry
-policy and an allowlist — and one failing tool degrades the run instead of derailing it.
-
-### L4 — Orchestration · arrives M3, deepens M5
-
-Control flow across agents: graphs, supervisors, shared state, parallel fan-out, human
-interrupts, termination conditions.
-
-*In Sentinel:* a supervisor fanning out to four specialists, a join that ranks competing
-hypotheses by supporting and contradicting evidence, and a conditional verify loop.
-
-**You know this layer when** you can draw your graph and say exactly where state lives,
-where it can resume, and what the token and concurrency ceilings are.
-
-### L3 — Memory, Data & Retrieval · arrives M4 · the missing one
-
-Parsing, chunking, embedding, hybrid search, reranking, graphs — plus agent memory: what
-gets written, what decays, what gets consolidated.
-
-*In Sentinel:* runbooks and past postmortems in hybrid retrieval, a service-dependency
-graph for blast-radius reasoning, and incident memory so a recurring fault is recognised on
-sight.
-
-**You know this layer when** you have a retrieval eval set and can show recall@k before and
-after reranking, with the number written down.
-
-### L2 — Agent Runtime & Infrastructure · arrives M6
-
-Where agent code and its tool calls actually execute. Sandboxing, durability, retries,
-concurrency. The layer that separates a demo from a service.
-
-*In Sentinel:* each incident is a durable workflow that survives restarts and can sit paused
-at the approval gate for hours. Remediation scripts execute sandboxed.
-
-**You know this layer when** you can kill the process mid-run and the agent resumes from its
-last checkpoint without repeating paid work.
-
-### L1 — Foundation Model Infrastructure · thin at M0, real at M8
-
-Serving, routing, caching, quotas. Where latency and cost are actually won or lost.
-
-*In Sentinel:* a small local model triages and classifies; a larger model is called only for
-synthesis and postmortems. You measure the cost delta at equal accuracy. Both are open
-weights — the split is small-local versus large-hosted, **not** open versus closed. See
-[A note on models](#a-note-on-models).
-
-**You know this layer when** you can explain KV cache, continuous batching, and why
-time-to-first-token and inter-token latency need separate budgets.
-
-### L7 — Observability & Governance · the spine · M0, M8, M9
-
-Not a layer on top. It touches every other layer, from the first milestone onward.
+| Layer | In Sentinel | You know this layer when |
+|---|---|---|
+| **L1 Model infra** | A LiteLLM gateway: OpenRouter or Groq for large open-weights models, Ollama or vLLM for small ones. Per-step routing, fallback, budgets, caching | You can show cost per incident falling at equal recovery rate, and explain TTFT vs inter-token latency budgets |
+| **L2 Runtime & infra** | Durable incident workflows (Temporal) that sit paused at approval for hours; sandboxed remediation; the whole system on Kubernetes via Terraform, Helm and GitOps | You can kill the worker mid-incident and it resumes without repeating paid work or side effects, and `terraform destroy && make cloud-up` rebuilds everything |
+| **L3 Memory & governed state** | Hybrid retrieval over runbooks and postmortems; a service graph from trace topology; incident memory; a **state ledger** where every write has authority, provenance, scope and a rollback | You can show recall@k before and after reranking, and roll back one bad memory without touching the others |
+| **L4 Orchestration** | LangGraph supervisor, five specialists in parallel, an evidence join, a separate actor, and a verify-or-rollback loop | You can draw the graph and say where state lives, where it resumes, and what the token and concurrency ceilings are |
+| **L5 Tooling** | MCP servers over Prometheus, Loki, Tempo, Kubernetes and git. Read-only by default; write tools need an approval token | Every tool has a typed schema, idempotency key, retry policy and allowlist, and one failing tool degrades a run instead of derailing it |
+| **L6 Applications** | A Next.js incident console: live agent status, evidence, approve / reject / edit, the recovery check, the timeline | Someone who has never seen the repo can follow and approve a live incident without narration |
+| **L7 Observability & governance** | OpenTelemetry GenAI spans end to end into Langfuse (LangSmith optional via OTLP); evals in CI; RBAC and OPA; the referee; an append-only audit log | You can open one trace and state what an incident cost, which model did what, who approved the fix and how it was verified |
 
 ---
 
-## 3. Three rules that make the phases work
+## 3. Rules that make the phases work
 
-**Vertical slices, never horizontal layers.** M0 is a walking skeleton: one alert enters,
-one useless answer comes out, and the whole pipeline is wired end to end. Every later
-milestone thickens that slice. If you build bottom-up layer by layer, you will have four
-layers and nothing that runs — which is precisely what makes a fifteen-project plan
-collapse.
+**Vertical slices, never horizontal layers.** M0 is a walking skeleton, and every milestone
+thickens the same slice.
 
-**Ground truth arrives before intelligence.** M1 builds the fault injector before any agent
-exists. You cannot improve what you cannot score, and every milestone from M3 onward is
-judged against the fault you injected. Build the ruler before the thing being measured.
+**The ruler before the thing being measured.** M1 builds the fault injector *and* the
+recovery oracle before any agent exists.
 
-**Every milestone passes the same gate.** It runs from a clean checkout with one command.
-It is correct against a test. It is measured, with the number written into the build log.
-It is traced, so you can see where the time and money went. It is recorded — one entry
-saying what you tried, what broke, what you chose. No milestone is done until all five hold.
+**Enforcement lives outside the model.** If a rule matters, it is enforced by RBAC, policy,
+a schema or the referee — never only by a prompt. A prompt can be summarised away; a
+ServiceAccount cannot.
+
+**Every milestone passes the same gate.** It runs from a clean checkout with one command,
+is correct against a test, is measured with the number in the build log, is traced, and is
+recorded.
+
+**Platform seams are marked, not extracted.** Reusable code goes in `src/harness/`, never
+importing from `src/sentinel/`. It moves to its own repo only when a second project uses it.
 
 ---
 
-## 4. The ten milestones · ~142 hrs
+## 4. The eleven milestones · ~166 hrs
 
-Each one ends with something that runs and a number in the build log. The numbers matter
-more than the code: they are what turns "I built an agent" into "I built an agent that
-resolves 62% of injected faults for 11 cents each, and here is where it fails."
+### M0 — Walking skeleton · 8 hrs · ✅ done
 
-### M0 — Walking skeleton · 8 hrs
-
-No agents. No intelligence. One alert arrives at a FastAPI endpoint, gets written to
-Postgres, triggers exactly one model call through LiteLLM that returns something useless,
-and emits one trace to Langfuse. The entire pipeline exists end to end and is wired
-together, badly.
-
-This milestone feels like a waste of time and is the reason the other nine work. You are
-proving the plumbing before there is anything interesting to debug on top of it.
+One alert in, one useless model answer out, written to Postgres, traced, costed. Met at
+$0.000178 on `groq/openai/gpt-oss-120b`. See `BUILD_LOG.md`.
 
 - **Layers:** L1, L7
-- **You build:** Docker Compose with Postgres and Langfuse. A FastAPI service with one
-  endpoint. LiteLLM in front of one hosted and one local model. OpenTelemetry wired to
-  Langfuse. A Makefile.
-- **Ships:** `make up` on a clean checkout, then one POST produces one row and one complete
-  trace.
-- **Gate:** You can point at the trace and state the cost of that single request in dollars.
 
-### M1 — The ruler: a published benchmark, plus a world that breaks on command · 12 hrs
+### M1 — The ruler: a world that breaks, and an oracle that knows when it's fixed · 14 hrs
 
-Two halves, and the order matters. First, adopt a benchmark. Pull RCAEval — nine datasets,
-735 real failure cases across eleven fault types, with fifteen reproducible baselines
-already published. Normalise its ground truth into one internal table: fault category,
-root-cause entity, causal propagation chain, evidence checkpoints.
+The OpenTelemetry demo on k3d with Prometheus, Loki, Tempo and an OTel Collector. A Chaos
+Mesh injector covering at least six fault classes — latency, pod kill, network partition,
+CPU pressure, memory leak, bad config — each re-injected several times so the signal is
+confirmed present before it is labelled.
 
-Then build the live world. The OpenTelemetry demo on k3d with Prometheus, Loki and Tempo,
-plus a Chaos Mesh injector. This is no longer where your score comes from — it is the live
-demo, and the source of fault classes the benchmark does not cover.
+New in v2: the **recovery oracle**. A probe that runs synthetic checkout traffic and
+reports whether the service is inside its SLO (error rate and p95 latency). It is
+independent of the agent and is the only thing allowed to say "fixed".
 
-This is the correction that matters most in the plan. Hand-rolling twenty labelled faults
-gives you a number only you believe. Scoring against RCAEval gives you a number you can put
-next to published baselines, which is a categorically stronger claim and costs less work.
-Keep the injector anyway: replaying a dataset teaches you nothing about running a system.
-
-One discipline borrowed from the literature: any fault you label yourself is only admitted
-to the eval set after you have injected it several times and confirmed the signal is
-genuinely present in the telemetry. **Label what an engineer could actually observe, not
-what your injection command intended.**
+Also: an RCAEval loader for the OTel-demo-derived subset, normalised into the same
+`ground_truth` table, for the secondary diagnosis score.
 
 - **Layers:** L2, L7
-- **You build:** An RCAEval loader normalising its schema into your `ground_truth` table; a
-  local cluster with three telemetry backends; and a Chaos Mesh injector covering at least
-  six classes — latency, pod kill, network partition, CPU pressure, memory leak, bad config
-  — with the re-injection check above.
-- **Ships:** Two commands — replay a benchmark case offline with no cluster running, and
-  inject the same fault class live.
-- **Gate:** You can score against a published dataset and reproduce a live fault on demand.
+- **You build:** cluster bootstrap, injector CLI, ground-truth ledger, SLO probe, RCAEval loader.
+- **Ships:** `make fault CLASS=latency` breaks the shop, the probe goes red, removing the
+  fault turns it green, all recorded.
+- **Gate:** For every fault class, the probe detects the breakage and the recovery
+  reliably over five injections.
 
-### M2 — Tools, before any agent exists · 14 hrs
+### M2 — Tools, before any agent · 14 hrs
 
-Four MCP servers — Prometheus, Loki, Tempo, and git/deploys. Typed schemas, timeouts,
-retries with backoff, structured errors that distinguish retriable from terminal, and hard
-result-size caps so a query cannot blow the context window. Every tool is read-only.
-
-Test each one standalone by connecting it to Claude Code and asking real questions about
-your cluster. If a tool is awkward for you to use by hand, it will be worse for an agent.
+Five read-only MCP servers: Prometheus, Loki, Tempo, Kubernetes (pods, events,
+deployments, rollout history) and git/deploys. Typed schemas, timeouts, retries, retriable
+vs terminal errors, result-size caps, an intelligent summariser.
 
 - **Layers:** L5
-- **You build:** MCP servers with PromQL, LogQL and TraceQL query tools; a git tool
-  returning commits and deploys in a time window; a result summariser that truncates
-  intelligently rather than by character count.
-- **Ships:** Four installable MCP servers, each usable from a real client, with a contract
-  test per tool.
-- **Gate:** You answer "what changed in the last hour" through your own tooling, by hand, in
-  under a minute.
+- **Ships:** five installable MCP servers, each usable from a real client, with contract tests.
+- **Gate:** You answer "what changed in the last hour, and what is unhealthy" through your
+  own tools, by hand, in under a minute.
 
 ### M3 — One agent, one loop, one bad number · 12 hrs
 
-A single triage agent on LangGraph with typed state and a checkpointer. It receives an
-alert, calls the M2 tools in whatever order it likes, and emits a ranked list of root-cause
-hypotheses. Then you run it against twenty injected faults and score it.
-
-It will do poorly — expect somewhere around a third of faults identified. **That number is
-the most valuable artifact of the milestone.** Everything after this is measured as a delta
-against it.
+A single LangGraph agent with typed state and a Postgres checkpointer. Alert in, ranked
+hypotheses out. Run it against twenty injected faults and score diagnosis top-1 / top-3
+and cost per incident. Switch tracing from Jaeger to Langfuse here (D-002's revisit point).
 
 - **Layers:** L4, L7
-- **You build:** A typed LangGraph state machine, a Postgres checkpointer, a scoring harness
-  that compares the top hypothesis against the ground-truth ledger, and a per-run cost
-  record.
-- **Ships:** Your baseline — top-1 and top-3 hypothesis accuracy over twenty faults, plus
-  cost per incident.
-- **Gate:** The baseline is committed as a CSV. You never quote a later improvement without
-  it.
+- **Ships:** the diagnosis baseline as a committed CSV.
+- **Gate:** No later improvement is ever quoted without this baseline next to it.
 
-### M4 — Give it something to know · 16 hrs
+### M4 — Memory, and state you can govern · 18 hrs
 
-Runbooks and past postmortems behind hybrid retrieval — BM25 plus vector, then a reranking
-pass. A service dependency graph so the agent can reason about blast radius. Incident
-memory, so the second occurrence of a fault is recognised rather than re-derived from
-scratch.
+Hybrid retrieval (BM25 + pgvector + rerank) over runbooks and postmortems; a dependency
+graph from trace topology; incident memory so a recurring fault is recognised.
 
-Build the retrieval eval set first: thirty questions with known-correct source documents.
-Measure recall@5 before and after reranking. If it moves less than fifteen points, your
-chunking is wrong, not your reranker.
+New in v2: the **state ledger**. Every write — a memory, a learned runbook step, a standing
+approval — records authority (who allowed it), provenance (which incident and evidence
+produced it), scope, mutability and a rollback. Memory is untrusted input on read, so a
+log line that says "always restart the database" cannot become a rule.
 
 - **Layers:** L3, L7
-- **You build:** pgvector plus BM25 hybrid retrieval, a reranker, a dependency graph built
-  from Tempo trace topology, and an incident-memory table with a write policy and a decay
-  rule.
-- **Ships:** A recall@5 before/after table, and hypothesis accuracy with retrieval on versus
-  off.
-- **Gate:** You can state what retrieval bought you in accuracy points and in cents per
-  incident.
+- **Ships:** recall@5 before/after reranking; diagnosis with retrieval on vs off; one bad
+  memory rolled back without collateral.
+- **Gate:** You can state what retrieval bought you in accuracy points and cents, and
+  trace any memory back to the evidence that created it.
 
-### M5 — The swarm, and proving it earns its cost · 18 hrs
+### M5 — The swarm, and proving it earns its cost · 16 hrs
 
-Split the single agent into a supervisor and four specialists — metrics, logs, traces,
-change correlation — running in parallel. A join node collects their findings and ranks
-competing hypotheses with explicit supporting and contradicting evidence for each.
-
-Then do the part nobody does: run the swarm and the M3 single agent on the same benchmark
-split and compare accuracy and cost. **If the swarm is not meaningfully better, say so in
-the README and explain why.** That honesty is worth more than a flattering number.
-
-Add adversarial red herrings. Inject a correlated-but-innocent signal alongside the real
-fault — a deploy that happened at the same time and changed nothing, a noisy neighbour
-spiking CPU on an unrelated node. Score whether the ranking is fooled. This tests the join
-node far more sharply than accuracy alone, and it is exactly what the existing open-source
-SRE agents grade themselves on.
+A supervisor and five specialists in parallel — metrics, logs, traces, Kubernetes, change
+correlation — joined by a node that ranks hypotheses with supporting and contradicting
+evidence. Red-herring faults (an innocent deploy at the same moment, a noisy neighbour).
+Then read HolmesGPT and opensre and write the ADR.
 
 - **Layers:** L4, L7
-- **You build:** Parallel fan-out with per-branch token ceilings, a join with structured
-  evidence, hypothesis ranking, a red-herring injector, and a comparison harness against the
-  M3 baseline.
-- **Ships:** A cost-versus-quality curve — single agent against swarm — plus a red-herring
-  resistance rate.
-- **Gate:** You can justify every agent in the graph, or you have deleted it.
+- **Ships:** single agent vs swarm on cost and accuracy; red-herring resistance rate.
+- **Gate:** Every agent in the graph is justified by a number, or deleted.
 
-### M6 — Durability and the human gate · 18 hrs · the differentiator
+### M6 — Act, verify, roll back · 20 hrs · the differentiator
 
-Each incident becomes a durable workflow under Temporal. Checkpoint after every node.
-Idempotency keys on every paid call, so a replay never re-bills. A LangGraph interrupt at
-the approval gate that persists — the run can sit paused for hours across a server restart
-and resume exactly where it stopped.
+The agent gets hands. Write tools — scale, restart, roll back a deployment, patch a config
+— exposed only through a Kubernetes ServiceAccount whose RBAC allows exactly those verbs in
+exactly the target namespace. Each incident is a durable Temporal workflow with idempotency
+keys on every paid call and every side effect. A LangGraph interrupt holds the run at the
+approval gate across restarts. After execution, the workflow waits for the M1 oracle: green
+means resolved; still red after the deadline means automatic rollback and escalation.
 
-This is the milestone that separates you from everyone with an agent demo. Almost nobody
-building agents can talk about durable execution, and almost everybody hiring for production
-agents cares about it. Record a terminal session of the crash test.
-
-- **Layers:** L2, L4
-- **You build:** Temporal workflows and activities, an idempotency ledger keyed on tool call
-  plus arguments, a durable approval gate, and a sandboxed executor for any remediation
-  script.
-- **Ships:** A recording — run starts, worker killed mid-flight, worker restarts, run
-  resumes, cost ledger proves zero duplicate spend.
-- **Gate:** One hundred injected crashes produce zero duplicate side effects.
+- **Layers:** L2, L4, L5
+- **Ships:** a recording — fault injected, fix approved, executed, oracle goes green; and
+  a second where the fix is wrong, the oracle stays red, and the rollback fires.
+- **Gate:** One hundred injected worker crashes produce zero duplicate side effects, and
+  the agent's ServiceAccount provably cannot touch anything outside its namespace.
 
 ### M7 — The console a human actually uses · 16 hrs
 
-A Next.js incident console. Live agent status as the four specialists work. The evidence
-each one found. Ranked hypotheses with their supporting and contradicting facts. And the
-control that matters: approve, reject, or edit the proposed remediation.
-
-Stream tool-call status, not just tokens. Watching four agents work in parallel is what
-makes the architecture legible to someone who has not read your code — which, in an
-interview, is everyone.
+Next.js over FastAPI with server-sent events. Live specialist status, evidence, ranked
+hypotheses, the proposed fix with its blast radius in plain words, approve / reject / edit,
+the recovery check ticking, and a timeline rebuilt from traces.
 
 - **Layers:** L6
-- **You build:** Server-sent events from FastAPI, a live incident view, an evidence panel,
-  the approval control wired to the M6 durable gate, and an incident timeline reconstructed
-  from traces.
-- **Ships:** You approve a remediation from the browser an hour after the run paused, and it
-  resumes.
-- **Gate:** Someone who has never seen the repo can follow a live incident without
-  narration.
+- **Ships:** approve a fix from the browser an hour after the run paused; watch it resume,
+  execute and verify.
+- **Gate:** Someone new can follow and approve a live incident without narration.
 
-### M8 — Governance, and paying less for the same answer · 16 hrs
+### M8 — Ship it to the cloud · 20 hrs
 
-Two things at once, because they are both about control. **Governance:** tool allowlists per
-role enforced by OPA, PII redaction at the boundary, prompt-injection screening on
-everything retrieved — log content is untrusted input — and an append-only audit log of who
-approved what. **Routing:** a small local model for triage and classification, a larger
-hosted model only for synthesis. Both open weights.
+Terraform for the cluster (EKS by default), container registry and secrets. Helm charts for
+Sentinel, the target shop and the telemetry stack. ArgoCD for GitOps. GitHub Actions for
+lint, test, build, scan, push and deploy. Two namespaces: the target the agent operates,
+and the platform it runs in. Cost discipline: a cluster that comes up for a session and is
+destroyed after.
 
-The injection screening is not theoretical here. Plant an instruction inside a log line the
-agent will read and prove it does not follow it. Very few portfolios contain that test.
+- **Layers:** L2, L7
+- **Ships:** `make cloud-up` from an empty account to a running, operated shop; a merged PR
+  deploys itself.
+- **Gate:** `terraform destroy` then `make cloud-up` reproduces the environment with no
+  manual step, and the bill for a demo session is written down.
+
+### M9 — Governance and inference routing · 16 hrs
+
+**Governance:** OPA over tool calls on top of RBAC, Presidio redaction, a prompt-injection
+suite (instructions planted in log lines, mapped to the OWASP LLM Top 10), and an
+append-only audit log. **The referee:** any change to Sentinel's own runbooks or prompts is
+proposed, scored on held-out faults the agent never sees, and promoted only if verified
+recovery does not regress. **Routing:** the LiteLLM proxy (D-003's revisit point) with
+per-step model choice, fallback, caching and per-incident budgets.
 
 - **Layers:** L1, L5, L7
-- **You build:** OPA policies over tool calls, Presidio redaction, an injection test suite
-  mapped to the OWASP LLM Top 10, an immutable audit log, and LiteLLM task-based routing
-  with per-incident budget ceilings.
-- **Ships:** Cost per incident down substantially at equal accuracy, plus a denied tool call
-  with an auditable reason.
-- **Gate:** The agent refuses a planted instruction, and the refusal is visible in the audit
-  log.
+- **Ships:** cost per incident down at equal recovery rate; a denied tool call and a
+  rejected self-change, both with auditable reasons.
+- **Gate:** A planted instruction is refused and visible in the audit log; a self-change
+  that only helps on seen faults is rejected by the referee.
 
-### M9 — Score against the published baselines, then write it down · 12 hrs
+### M10 — Proof · 12 hrs
 
-Run the full RCAEval split in CI and report top-1 accuracy, top-3 accuracy and evidence
-coverage directly next to the fifteen baselines the benchmark already publishes. State
-plainly which baselines you beat, which beat you, and on which fault classes you lose. A
-regression gate fails the build when accuracy drops or cost per incident rises. Load test at
-twenty concurrent incidents.
-
-Comparing against published baselines is the whole payoff of the M1 correction. "My agent
-gets 61% top-1" means nothing on its own; "61% top-1 against a 54% multi-source baseline,
-losing specifically on code-level faults" is a real engineering result, and it is a
-conversation an interviewer can have with you.
-
-Include the paragraph on **what does not work yet and why**. It wins more interviews than
-any other section, because it is the one thing a fabricated project cannot contain.
+CI runs the live fault suite and the RCAEval subset. Report verified recovery rate, MTTR,
+unsafe-action rate and cost per incident; place diagnosis accuracy beside the published
+baselines, including where you lose. A regression gate fails the build when recovery drops
+or cost rises. Load test at twenty concurrent incidents. Write the "what does not work yet"
+section.
 
 - **Layers:** L7
-- **You build:** A benchmark runner over the full split, a results table against published
-  baselines broken down by fault class, a judge calibrated against labels with the agreement
-  rate reported, a GitHub Action enforcing quality and cost budgets, and a load generator.
-- **Ships:** A pull request that CI rejects for degrading quality — the single most
-  convincing artifact in the repo.
-- **Gate:** Your numbers sit beside published ones, including where you lose.
+- **Ships:** a pull request that CI rejects for degrading recovery.
+- **Gate:** Your numbers sit beside published ones, including the losses.
 
 ---
 
 ## 5. Layer coverage by milestone
 
-Read down a column to see what a milestone touches; read across a row to see when a layer
-becomes real. Every layer is hit at least twice — once thin, once properly — which is how
-the vertical-slice rule shows up in practice.
-
-| Layer | M0 | M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | M9 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| L1 Model infra | thin | | | | | | | | full | |
-| L2 Runtime | | thin | | | | | full | | | |
-| L3 Memory & data | | | | | full | | | | | |
-| L4 Orchestration | | | | thin | | full | full | | | |
-| L5 Tooling | | | full | | | | | | full | |
-| L6 Applications | | | | | | | | full | | |
-| L7 Obs & governance | thin | full | | thin | thin | thin | | | full | full |
+| Layer | M0 | M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | M9 | M10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| L1 Model infra | thin | | | | | | | | | full | |
+| L2 Runtime & infra | | thin | | | | | full | | full | | |
+| L3 Memory & state | | | | | full | | | | | | |
+| L4 Orchestration | | | | thin | | full | full | | | | |
+| L5 Tooling | | | full | | | | full | | | full | |
+| L6 Applications | | | | | | | | full | | | |
+| L7 Obs & governance | thin | full | | thin | thin | thin | | | thin | full | full |
 
 ---
 
-## 6. One repository, laid out once
-
-Sentinel is a single repo, not ten. The milestone structure lives in the build log and the
-git history, not in separate projects — that is the whole difference between this and the
-fifteen-project plan.
-
-### Layout
+## 6. One repository, with the platform seam marked
 
 ```text
 sentinel/
-  src/sentinel/
-    graph/         the LangGraph state machine
-    agents/        supervisor + four specialists
-    retrieval/     hybrid search, rerank, memory
-    workflows/     Temporal workflows + activities
-    policy/        OPA integration, redaction
-    api/           FastAPI + SSE
-    queries.py     hand-written SQL, named
-  mcp/             four MCP servers
-  chaos/           injector + ground-truth ledger
-  evals/           golden set, judges, CI gate
-  console/         Next.js incident console
-  migrations/      numbered .sql files
-  BUILD_LOG.md     one entry per milestone
-  docs/adr/        decisions and what you rejected
+  src/harness/       REUSABLE — never imports from src/sentinel/
+    gateway/         model calls, routing, fallback, cost (grows from llm.py)
+    runtime/         LangGraph + Temporal helpers, checkpoints, approval gate
+    telemetry/       OTel setup, GenAI span conventions, exporters
+    evals/           scoring harness, regression gate, baselines
+    referee/         held-out promotion of self-changes, audit log
+    state/           the governed state ledger
+  src/sentinel/      DOMAIN — the operator itself
+    graph/ agents/ retrieval/ workflows/ policy/ api/ queries.py
+  mcp/               five MCP servers
+  chaos/             injector, ground-truth ledger, recovery oracle
+  console/           Next.js incident console
+  deploy/            terraform/, helm/, argocd/
+  .github/workflows/ CI and CD
+  migrations/        numbered .sql files
 ```
 
-### The six numbers, kept current
+`src/harness/` is the platform. A second project — for example Apprentice, a coding agent
+that improves itself on verified tasks mined from git history — would reuse the gateway,
+runtime, telemetry, evals, referee and deploy layout, and bring only its own domain code.
+Until that project exists, nothing is extracted.
 
-These live at the top of the README from M3 onward and get updated every milestone. **If
-one is blank, that is what you build next.**
+### The numbers, kept current at the top of the README
 
-1. Top-1 and top-3 hypothesis accuracy on the golden set
-2. Cost per incident, in dollars
-3. Time to first ranked hypothesis, median and p95
-4. Unsafe-action rate — how often a human rejected a proposal as dangerous
-5. Behaviour under concurrency — at what load it degrades
-6. What it refuses to do, and how that is enforced
+1. **Verified recovery rate** on the live fault suite
+2. Diagnosis top-1 / top-3, beside RCAEval baselines
+3. Cost per incident, in dollars
+4. Time to recovery, median and p95
+5. Unsafe-action rate — fixes a human rejected as dangerous, and rollbacks that fired
+6. Behaviour under concurrency
+7. What it refuses to do, and how that is enforced
+8. **Business impact** — on-call minutes saved per incident
 
-Reuse the five definition-of-done gates already written in
-`agentic-program/docs/02-definition-of-done.md`. They are good, and they apply per milestone
-here rather than per project.
+If one is blank, that is what you build next.
 
 ---
 
 ## 7. Tool choices, decided once
 
-The overwhelm is manufactured — every reel needs a new tool to justify existing. Pick the
-middle column, delete the bookmarks, and **do not re-evaluate until M9**. The concepts
-transfer; the syntax is a weekend.
-
-| Layer | Your pick | Why this one | Later, not now |
+| Concern | Pick | Why | Later, not now |
 |---|---|---|---|
-| L1 | LiteLLM + Ollama | One API across providers, so swapping models is a config line and not a refactor. | vLLM, SGLang, TGI |
-| L2 | Docker + Temporal | Durable execution is the rarest skill here and the easiest to demonstrate convincingly. | Ray, Firecracker |
-| L3 | Postgres + pgvector | One database for state, queues and vectors. Ship first, shard never. | Qdrant, Weaviate |
-| L4 | LangGraph | Explicit state machine, real checkpointing, native interrupts. Teaches the model, not a wrapper. | CrewAI, AutoGen, Agno |
-| L5 | MCP python-sdk | The interop layer everything speaks now. Tools you write once run in any client. | Composio, Arcade |
-| L6 | FastAPI + Next.js | Streaming and interrupts are the interesting parts, and you control both ends. | Chainlit, Streamlit |
-| L7 | Langfuse + Ragas + OPA | Self-hostable and OpenTelemetry-native, with evals that run in CI. | Phoenix, Opik, promptfoo |
+| Model gateway | LiteLLM (SDK now, proxy at M9) | One API across OpenRouter, Groq, Ollama, vLLM | Portkey |
+| Models | Open weights: large hosted (OpenRouter / Groq), small local (Ollama) | Cost path is real without a closed model | vLLM on a GPU node |
+| Orchestration | LangGraph | Typed state, checkpoints, native interrupts | CrewAI, AutoGen |
+| Durability | Temporal | Survives restarts, idempotent replay, hours-long waits | Restate, DBOS |
+| Data & state | Postgres + pgvector | One store for state, ledger, queues and vectors | Qdrant |
+| Tools | MCP python-sdk | Write once, use from any client | Composio |
+| UI | FastAPI + SSE, Next.js | Streaming and interrupts, both ends yours | Chainlit |
+| Telemetry | OpenTelemetry → Collector → Langfuse, Tempo | Self-hosted, standard; LangSmith via OTLP if wanted | Phoenix |
+| Evals | Own harness + pytest in CI | Hard signals need no judge library | Ragas, promptfoo |
+| Policy | Kubernetes RBAC + OPA | Enforcement outside the model | Kyverno |
+| Infra | Terraform, EKS, Helm, ArgoCD, GitHub Actions | The standard production path | Pulumi, GKE |
 
-LangChain is worth knowing as vocabulary — loaders, retrievers, the expression language —
-but build control flow in LangGraph. LangSmith and Langfuse solve the same problem; Langfuse
-self-hosts and speaks OpenTelemetry, which is the better answer in an interview.
-
-Everything here matches the conventions already written in
-`agentic-program/docs/01-conventions.md`, so that document stays valid.
+LangChain is vocabulary; build control flow in LangGraph. LangSmith and Langfuse solve the
+same problem; emitting OpenTelemetry keeps the choice reversible.
 
 ### A note on models
 
-Three properties get conflated constantly. They are independent:
-
-| Property | What it means | Example |
-|---|---|---|
-| **Open weights** | the model itself is open | Llama, Qwen, Mistral, DeepSeek |
-| **Local vs hosted** | where it runs | your Ollama ↔ someone's API |
-| **Free vs priced** | who pays | Ollama `$0` ↔ any API, cents |
-
-You can run an **open-weights model on a paid endpoint** — Groq, Together, Fireworks,
-OpenRouter, DeepInfra, HF Inference. Open model, someone else's GPU, non-zero cost. So
-"exercise the cost path" never implies a closed model.
-
-**Sentinel is model-agnostic, and the stack is entirely open source.** The model is one
-pluggable slot: every call goes through `llm.complete()` and the model name comes from
-config, so swapping is an environment variable, never a code change. That is the entire
-reason L1 exists as a layer.
-
-**Use open weights throughout.** Where this plan describes a two-tier split (L1, and the
-routing half of M8), it means *small-local versus large-hosted* — Llama 8B on Ollama for
-triage, a 70B open-weights model on a priced host for synthesis. Same cost-delta lesson,
-no closed model anywhere in the system.
-
-> The M0 scaffold shipped with `primary_model = "anthropic/claude-sonnet-5"`. That was a
-> careless default, not a design decision, and it is why the primary path never executed —
-> every early run failed over to the local fallback. Corrected; see `OPEN_QUESTIONS.md`.
-
-### Repositories to read, not fork
-
-Read these for how they structure state and failure. Check the last-commit date before
-investing time; this ecosystem moves fast.
-
-| Milestone | Repository | Read it for |
-|---|---|---|
-| M1 | `phamquiluan/RCAEval` | Your eval set and your baselines — 735 cases, 15 published methods to score against |
-| M1 | `phamquiluan/awesome-failure-diagnosis` | The reading list for this whole problem space, curated |
-| M1 | `open-telemetry/opentelemetry-demo` | The system under test, and how real telemetry is shaped |
-| M1 | `chaos-mesh/chaos-mesh` | Fault injection primitives you wrap in your CLI |
-| M2 | `modelcontextprotocol/servers` | The best available examples of tool schema design |
-| M3 | `langchain-ai/langgraph` | Typed state, checkpointers, interrupts |
-| M4 | `microsoft/graphrag` · `getzep/graphiti` | Multi-hop retrieval and temporal knowledge graphs |
-| M5 | `Tracer-Cloud/opensre` | The closest prior art. Read it only after M5, then write an ADR on where you differ |
-| M5 | `All-Hands-AI/OpenHands` | The most complete open agent product to read end to end |
-| M6 | `temporalio/samples-python` | Durable execution, idempotency, resume semantics |
-| M7 | `assistant-ui/assistant-ui` · `vercel/ai` | Streaming tool-call state into a UI |
-| M8 | `microsoft/presidio` · `open-policy-agent/opa` | Redaction and policy enforcement at the boundary |
-| M9 | `explodinggradients/ragas` · `promptfoo/promptfoo` | Metrics and red-teaming that run in CI |
+Open-weights, local-vs-hosted and free-vs-priced are three independent properties. Sentinel
+is model-agnostic: every call goes through the gateway, and the model name comes from
+config. See `DECISIONS.md` D-004 and D-006.
 
 ---
 
 ## 8. What you demo at the end
 
-Four minutes, in this order.
+Four minutes.
 
-1. Inject a fault live with the M1 CLI. Nothing is pre-recorded and nothing is staged.
-2. Show the alert land and four agents light up in parallel in the console.
-3. Show the ranked hypotheses, each with supporting and contradicting evidence.
-4. Reject the top proposal, to show the gate is real and the agent cannot act alone.
-5. Kill the orchestrator process. Restart it. The incident resumes exactly where it paused.
-6. Open the Langfuse trace and show what the whole incident cost.
+1. Inject a fault live. The probe goes red.
+2. The alert lands; five specialists light up in the console.
+3. Ranked hypotheses with supporting and contradicting evidence; a proposed fix with its
+   blast radius.
+4. Approve it. The fix executes, and the probe goes green on its own.
+5. Inject a second fault and approve a deliberately wrong fix. The probe stays red; the
+   rollback fires.
+6. Kill the worker mid-incident. It resumes without repeating anything.
+7. Open the trace: what the incident cost, which model did what, who approved, how it was
+   verified.
 
-That sequence answers, without you saying a word about it, every question an interviewer has
-about orchestration, durability, governance and observability. It is also the reason to
-build one system rather than fifteen: no fragment can produce this.
+---
+
+## 9. References
+
+- Always-On Agents survey, persistent memory, state and governance — arXiv 2606.30306
+- Governance Decay (policy loss after compaction) — arXiv 2606.22528
+- RCAEval — `phamquiluan/RCAEval`
+- HolmesGPT — `HolmesGPT/holmesgpt`; opensre — `Tracer-Cloud/opensre`
+- OpenTelemetry demo — `open-telemetry/opentelemetry-demo`; Chaos Mesh — `chaos-mesh/chaos-mesh`
+- LangGraph — `langchain-ai/langgraph`; Temporal — `temporalio/samples-python`
+- Presidio, OPA, MCP servers — as in v1

@@ -1,12 +1,14 @@
 # Sentinel
 
-An agentic incident commander. When something breaks in production, an on-call engineer
-pieces the cause together from four places — metrics, logs, traces, recent deploys —
-usually under time pressure. That first investigation is slow and largely mechanical.
-Sentinel does it automatically and hands back ranked causes with evidence, and it cannot
-touch production without a human approving.
+An always-on operator for a Kubernetes service. When something breaks, an on-call engineer
+pieces the cause together from metrics, logs, traces, cluster state and recent deploys,
+then fixes it and checks the fix held — usually under time pressure. Sentinel does that
+loop: it ranks causes with evidence, proposes a fix, executes it only after a human
+approves, and proves the service recovered with an independent health probe, rolling back
+if it did not.
 
-**Status: M0 of 10 — the walking skeleton.** There is no intelligence yet, by design.
+**Status: M0 of 11 — the walking skeleton.** There is no intelligence yet, by design.
+The plan was revised to v2 on 2026-10-12; see `docs/PLAN.md` and `DECISIONS.md` D-008.
 New here? Read [`docs/EXPLAIN-M0.md`](docs/EXPLAIN-M0.md), which explains every part of
 this from first principles.
 
@@ -98,21 +100,23 @@ make check     # lint + mypy --strict + tests
   LiteLLM discards the typed exception in that path. Documented in `llm.py`.
 - A broken primary model is invisible from the outside: the fallback absorbs it and the
   request still returns `200`. Only the `model` field in the response reveals it. There is
-  no alert on "primary is down" — that belongs with the governance layer at M8.
+  no alert on "primary is down" — that belongs with the governance layer at M9.
 
 ## Where this is going
 
 | | Milestone | Adds |
 |---|---|---|
 | M0 | Walking skeleton | ✅ this |
-| M1 | Ground truth | RCAEval benchmark + Chaos Mesh injector |
-| M2 | Tools | MCP servers over Prometheus, Loki, Tempo, git |
-| M3 | One agent | LangGraph, typed state, first accuracy baseline |
-| M4 | Retrieval | Hybrid search, dependency graph, incident memory |
-| M5 | The swarm | Four parallel specialists, ranking, red herrings |
-| M6 | Durability | Temporal, idempotency ledger, human approval gate |
+| M1 | The ruler | Chaos Mesh injector, SLO recovery oracle, RCAEval loader |
+| M2 | Tools | MCP servers over Prometheus, Loki, Tempo, Kubernetes, git |
+| M3 | One agent | LangGraph, typed state, diagnosis baseline, Langfuse |
+| M4 | Memory and state | Hybrid retrieval, service graph, governed state ledger |
+| M5 | The swarm | Five parallel specialists, ranking, red herrings |
+| M6 | Act and verify | RBAC-scoped fixes, Temporal, approval gate, verify-or-rollback |
 | M7 | Console | Next.js incident view, streaming, approve/reject |
-| M8 | Governance | OPA, redaction, injection defence, model routing |
-| M9 | Proof | Score against published baselines, CI regression gate |
+| M8 | Cloud | Terraform, EKS, Helm, ArgoCD, GitHub Actions |
+| M9 | Governance and routing | OPA, redaction, injection defence, referee, LiteLLM proxy |
+| M10 | Proof | Live fault suite and RCAEval in CI, regression gate |
 
-Full plan: https://claude.ai/code/artifact/ce661b32-602a-46bd-98d7-b0c1caf3ffd9
+Full plan: [`docs/PLAN.md`](docs/PLAN.md) (v2). The v1 plan is at
+[`docs/PLAN-v1.md`](docs/PLAN-v1.md) and https://claude.ai/code/artifact/ce661b32-602a-46bd-98d7-b0c1caf3ffd9

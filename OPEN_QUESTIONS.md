@@ -95,3 +95,57 @@ expected when providers change prices.
 
 **Status:** open, low priority. Note the estimate in the README rather than implying it
 is a bill.
+
+---
+
+## Deferred: four collaboration documents, with triggers
+
+Adopted 2026-08-30: `HANDOVER.md`, `DECISIONS.md`, `CONSTRAINTS.md`, `ROLLBACK.md`.
+The AI Collaboration Field Guide proposes nine. The rest are deferred deliberately, each
+with a trigger — adopting all nine now would repeat the failure that made
+`agentic-program/` unreadable.
+
+| Deferred | Trigger | Why not now |
+|---|---|---|
+| `FLOW.md` | **M3** | `docs/EXPLAIN-M0.md` §3 already traces one request end to end. When the LangGraph state machine lands, a linear walkthrough stops being sufficient. |
+| `BUG.md` / `FEATURE.md` | When `BUILD_LOG.md` stops scaling | At one entry per milestone the log is still readable. Split when finding a past failure needs search rather than scrolling. |
+| `ARCHITECTURE.md` | **Never — rejected** | `README.md` and `docs/PLAN.md` cover it. A third copy would drift out of sync with both. |
+| OpenLLMetry | **M3** | We hand-roll `gen_ai.*` attributes correctly today (`docs/otel-version.md`). It is another dependency; evaluate when the agent loop makes richer instrumentation worth it. |
+
+**Status:** decided. Revisit each at its trigger, not before.
+
+---
+
+## Open: what "business impact" measures for Sentinel
+
+The seventh number (`docs/PLAN.md` §6) is defined but not yet measurable.
+
+Candidates: on-call minutes saved per incident; share of incidents where the top-ranked
+hypothesis was accepted; reduction in time-to-hypothesis versus an unaided baseline.
+
+The honest difficulty: with a single user and injected faults, any of these is a
+self-reported estimate rather than a measurement. The least dishonest version is probably
+**time-to-first-ranked-hypothesis against a human baseline on the same injected fault** —
+you can actually time yourself doing it manually.
+
+**Status:** open. Decide at M5, when there is a ranking worth timing.
+
+---
+
+## Open: v2 choices to settle before the milestone that needs them
+
+Added 2026-10-12 with the v2 plan (D-008). None blocks M1.
+
+- **Recovery oracle thresholds (M1).** Which SLO defines "fixed": error rate and p95 latency
+  on synthetic checkout traffic, over what window? Too tight and natural noise reads as an
+  outage; too loose and a bad fix passes.
+- **Durability: Temporal or LangGraph's checkpointer alone (M6).** Temporal is the plan.
+  Revisit only if the checkpointer plus an idempotency ledger already gives zero duplicate
+  side effects over a hundred crashes.
+- **Cloud: EKS or GKE (M8).** Leaning EKS for how common it is in job descriptions; GKE
+  Autopilot is simpler and often cheaper. Either way the cluster is destroyed after each
+  session, and the cost of a demo session is recorded.
+- **Tracing backend: Langfuse, with LangSmith optional (M3).** Both accept OTLP, so
+  instrument once with OpenTelemetry and keep the choice reversible.
+- **When to extract `src/harness/` (after M10).** Only when a second project, such as
+  Apprentice, actually imports it. Until then the seam is enforced by an import rule.
