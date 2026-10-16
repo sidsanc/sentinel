@@ -55,6 +55,9 @@ test:
 # cannot load native extension DLLs (Windows Application Control blocks tiktoken, which
 # LiteLLM imports on load). Needs `make up` first.
 test-docker:
+	@# Without this the --no-deps run below finds no Postgres and every test fails at
+	@# fixture setup, which reads as six broken tests rather than "the stack is down".
+	docker compose up -d --wait postgres
 	docker compose run --rm --no-deps \
 		-e SENTINEL_TEST_DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel \
 		-e SENTINEL_TRACES_ENABLED=false \
