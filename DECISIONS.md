@@ -1,0 +1,149 @@
+# Decisions
+
+Why things are the way they are — and **who decided**.
+
+Code shows what changed. This shows why. Newest first.
+
+## The attribution rule
+
+Every entry names the agent or person that made the call, and whether it was **verified**
+or merely **written**. This is not bookkeeping for its own sake: a change made by one
+agent, committed without verification, and inherited by another agent as fact is exactly
+how the wrong model shipped on 2026-08-30. See D-006.
+
+Format:
+
+```
+## D-00N — Title
+**Decided by:** <model / agent / person>   **Date:** YYYY-MM-DD
+**Verified by:** <how it was proven, or NOT VERIFIED>
+**Status:** active | superseded by D-00X
+```
+
+---
+
+## D-008 — Sentinel v2: verified recovery, governed state, cloud as a milestone
+**Decided by:** the user, with Claude Opus 5.5 (Claude Code) drafting
+**Date:** 2026-10-12
+**Verified by:** NOT VERIFIED — plan change only; no code changed
+**Status:** active — supersedes the v1 plan (kept at `docs/PLAN-v1.md`)
+
+v1 aimed at diagnosis accuracy on RCAEval and stopped at a proposed fix. That made the
+core a classifier in a crowded category (HolmesGPT, opensre, ongrid, Datadog Bits AI).
+v2 moves the finish line to verified recovery: the agent executes an approved fix and an
+independent SLO probe confirms it, with automatic rollback otherwise. It adds a governed
+state ledger (after arXiv 2606.30306), enforcement through Kubernetes RBAC and a held-out
+referee rather than prompts, and a cloud/GitOps milestone (Terraform, EKS, Helm, ArgoCD,
+GitHub Actions), because the user wants the project to run end to end, from model to
+cloud. Reusable code is marked off in `src/harness/` for a possible second project
+(Apprentice); it is not extracted until one exists.
+
+M0 is unaffected. RCAEval stays as the secondary diagnosis score. Milestones go from ten
+to eleven, about 142 to 166 hours.
+
+---
+
+## D-007 — Adopt four collaboration documents, defer the rest
+**Decided by:** Claude Opus 5 (Claude Code), at the user's direction
+**Date:** 2026-08-30
+**Verified by:** n/a — process decision
+**Status:** active
+
+The AI Collaboration Field Guide proposes nine documents. Adopting all nine would repeat
+the failure that made `agentic-program/` unreadable: documentation volume outrunning the
+work it describes.
+
+Adopted now: `HANDOVER.md`, `DECISIONS.md`, `CONSTRAINTS.md`, `ROLLBACK.md`. Each closes a
+gap that has already caused a real failure in this repo.
+
+Deferred with explicit triggers in `OPEN_QUESTIONS.md`: `FLOW.md` (at M3),
+`BUG.md`/`FEATURE.md` (when `BUILD_LOG.md` stops scaling), OpenLLMetry (evaluate at M3).
+
+Rejected: a separate `ARCHITECTURE.md`. `README.md` and `docs/PLAN.md` already cover it;
+a third copy would drift out of sync with both.
+
+---
+
+## D-006 — Primary model is `groq/openai/gpt-oss-120b`
+**Decided by:** Claude Opus 5 (Claude Code)
+**Date:** 2026-08-30
+**Verified by:** live request — `investigations[0].model` = `openai/gpt-oss-120b`,
+cost 178 µ$, matching Jaeger span and Postgres row
+**Status:** active — supersedes D-005
+
+`llama-3.3-70b-versatile` does not exist on Groq. `GET /v1/models` with a real key returns
+no Llama models at all; Groq's own docs page still lists it. Docs lag the API.
+
+Apache-2.0 open weights, despite `openai/` in the identifier. `qwen/qwen3.8-27b` is the
+alternative if that naming ever causes confusion.
+
+**The lesson, generalised:** an authoritative answer comes from the API you are about to
+call, not from prose about it. Now enforced by `make preflight`.
+
+---
+
+## D-005 — Primary model set to `groq/llama-3.3-70b-versatile`
+**Decided by:** Cursor agent (model/version not recorded — itself the problem)
+**Date:** 2026-08-30
+**Verified by:** **NOT VERIFIED.** Config changed and committed; never executed.
+**Status:** superseded by D-006
+
+The model did not exist. The change looked correct in review, was committed, and broke
+silently — the fallback absorbed the failure and every request still returned `200 OK`.
+
+Two failures compounded: an unverified change, and no record of which agent made it. This
+entry is why the attribution rule at the top of this file exists.
+
+---
+
+## D-004 — Both models are open weights; the split is hosted vs local
+**Decided by:** Claude Opus 5, corrected after the user challenged it
+**Date:** 2026-08-30
+**Verified by:** n/a — design decision, reflected in `config.py` and `docs/PLAN.md`
+**Status:** active
+
+The M0 scaffold shipped `primary_model = "anthropic/claude-sonnet-5"` — a careless default,
+not a decision, and contrary to the project's premise. It also meant the primary path never
+executed once, since no key was present.
+
+Open-weights, local-vs-hosted, and free-vs-priced are three independent properties. An open
+model on a priced endpoint is what exercises the cost path; a closed model was never
+required. The two-tier split in L1 and M8 means small-local vs large-hosted.
+
+---
+
+## D-003 — LiteLLM SDK, not the LiteLLM proxy
+**Decided by:** Claude Opus 5
+**Date:** 2026-08-29
+**Verified by:** live fallback fired and was visible as `gen_ai.response.model`
+**Status:** active — revisit at M8
+
+The proxy is another service to run for identical M0 behaviour. Lost: central per-key spend
+caps and a shared cache. Both are the point of M8, so it moves then.
+
+---
+
+## D-002 — Jaeger at M0, not Langfuse
+**Decided by:** Claude Opus 5
+**Date:** 2026-08-29
+**Verified by:** trace inspected end to end; span attributes confirmed via Jaeger API
+**Status:** active — revisit at M3
+
+Self-hosting Langfuse v3 needs ClickHouse, Redis and MinIO alongside Postgres — four extra
+services before any agent code exists. Jaeger is one container and speaks OTLP natively.
+Lost: prompt-level inspection and cost dashboards. Cost is captured in Postgres regardless,
+so the M0 gate is unaffected. Instrumentation is standard OTel, so this is an exporter
+change, not a rewrite.
+
+---
+
+## D-001 — Sentinel is one repo with ten milestones, not fifteen projects
+**Decided by:** Claude Opus 5, at the user's direction
+**Date:** 2026-08-29
+**Verified by:** n/a — programme decision
+**Status:** active
+
+`agentic-program/` taught the same seven layers through fifteen disconnected projects.
+Nothing composed, so nothing stuck, and the user could not read it. One system where each
+milestone visibly depends on the last replaces it. Its conventions and five DoD gates are
+kept and applied per milestone.

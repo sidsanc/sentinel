@@ -1,0 +1,124 @@
+# Rollback
+
+How to undo things. **Maintained incrementally, never written retrospectively.**
+
+## Why this file exists now, while rollback is still trivial
+
+Today reversing anything is easy: stop the containers, revert the commit. Writing that down
+feels like bureaucracy.
+
+It is not, because **rollback complexity accrues silently**, one milestone at a time:
+
+| Milestone | What becomes hard to reverse |
+|---|---|
+| M1 | ~50 GB of benchmark data; k3d cluster state |
+| M3 | Postgres checkpointer — real agent state now lives in the DB |
+| M4 | Embeddings — re-embedding costs money and hours |
+| M6 | **Temporal workflow histories** — in-flight workflows replay against new code and fail non-deterministically. Reverting code is not enough. |
+| M8 | Append-only audit log — irreversible *by design* |
+
+Each of those is cheap to document on the day it is built and expensive to reconstruct
+later. The asymmetry is the whole argument: ~2 minutes per risky change now, versus an
+archaeology session at M6 with in-flight workflows and no notes.
+
+There is also a timing problem. You need this file exactly when you are least able to write
+it — mid-incident, at speed, under pressure. Which is precisely the argument Sentinel itself
+makes for runbooks.
+
+## The rule
+
+> **Any change that alters schema, adds persistent state, or changes an external contract
+> must add its reversal here, in the same commit.**
+
+Not "before release". Not "when we get to it". Same commit, or the change is not done.
+This is constraint #10 in `CONSTRAINTS.md`.
+
+---
+
+## Current state: M0
+
+Everything here is reversible in under a minute. There is no production data and no
+in-flight state.
+
+### Undo a code change
+
+```bash
+git revert <sha>          # preferred - keeps history honest
+docker compose up -d --build app
+```
+
+### Reset the database completely
+
+```bash
+docker compose down -v    # -v drops the pgdata volume
+make up                   # recreates and re-migrates from scratch
+```
+
+Safe today: the only data is alerts and investigations you generated yourself.
+
+### Roll back a migration
+
+```bash
+docker compose exec -T postgres psql -U sentinel -d sentinel \
+  -f /dev/stdin < migrations/001_init.down.sql
+```
+
+Then delete the row from `schema_migrations` so it re-applies:
+
+```sql
+delete from schema_migrations where version = '001_init';
+```
+
+### Revert the model
+
+Set `SENTINEL_PRIMARY_MODEL` in `.env` and recreate:
+
+```bash
+docker compose up -d --force-recreate app
+```
+
+No code change needed — that is the point of L1. Run `make preflight` first to confirm the
+model you are switching to actually exists.
+
+### If the primary provider is down
+
+Nothing to do. The fallback answers automatically. Confirm with the `model` field in the
+response, **not** the status code — a dead primary still returns `200`.
+
+---
+
+## Per-change reversal log
+
+Newest first. One entry per irreversible-ish change.
+
+### 2026-08-30 · `001_init` down-migration added
+**Change:** added `migrations/001_init.down.sql`.
+**Reversal:** see "Roll back a migration" above.
+**Risk:** none — drops tables that hold only locally generated data.
+**Re-check after:** `make up && make check-docker`.
+
+### 2026-08-30 · primary model → `groq/openai/gpt-oss-120b`
+**Change:** `SENTINEL_PRIMARY_MODEL` in `config.py` and `.env.example`.
+**Reversal:** set the variable back; recreate the app container. No code change.
+**Risk:** low. Worst case the primary fails and the fallback serves, degrading latency and
+quality but not availability.
+**Re-check after:** `make smoke` — confirm the `model` field, not just a `200`.
+
+---
+
+## Reversal templates for what is coming
+
+Written now, filled in when each lands.
+
+**M3 — checkpointer.** Agent state moves into Postgres. A schema change mid-run orphans
+live checkpoints. Reversal must state: which checkpoint rows to purge, and whether an
+in-flight run can resume or must be abandoned.
+
+**M6 — Temporal.** The hard one. Reverting a workflow definition while executions are
+in-flight causes non-deterministic replay failures. Reversal must cover: draining or
+terminating in-flight workflows, workflow versioning, and whether the idempotency ledger
+must be reconciled after. **Do not deploy a workflow change without this section filled in.**
+
+**M8 — audit log.** Append-only on purpose. There is no reversal, only compensation: a
+correcting entry that references the one being corrected. Say so explicitly rather than
+implying it can be undone.
