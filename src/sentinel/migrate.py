@@ -18,7 +18,14 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 
 
 def _migration_files() -> list[Path]:
-    return sorted(MIGRATIONS_DIR.glob("*.sql"))
+    """Up-migrations only, in filename order.
+
+    `*.down.sql` files are reversals (see ROLLBACK.md) and must never be applied
+    automatically — they drop tables. Without this filter the runner would treat
+    `001_init.down.sql` as migration `001_init.down` and cheerfully destroy the schema
+    on the next `make up`.
+    """
+    return sorted(p for p in MIGRATIONS_DIR.glob("*.sql") if not p.name.endswith(".down.sql"))
 
 
 async def apply_migrations(conn: asyncpg.Connection) -> list[str]:
