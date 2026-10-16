@@ -21,7 +21,13 @@ from sentinel.errors import RetriableError
 
 @pytest.fixture
 def failing_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _boom(prompt: str, *, run_id: str, system: str | None = None) -> None:
+    async def _boom(
+        prompt: str,
+        *,
+        run_id: str,
+        system: str | None = None,
+        prompt_version: str = "unversioned",
+    ) -> None:
         raise RetriableError("provider is down")
 
     monkeypatch.setattr("sentinel.api.complete", _boom)

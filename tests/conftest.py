@@ -85,7 +85,15 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
     """
     calls: list[dict[str, str]] = []
 
-    async def _fake(prompt: str, *, run_id: str, system: str | None = None) -> LlmResult:
+    # Signature mirrors llm.complete exactly, deliberately. If the real signature
+    # changes, these tests break loudly rather than silently drifting out of date.
+    async def _fake(
+        prompt: str,
+        *,
+        run_id: str,
+        system: str | None = None,
+        prompt_version: str = "unversioned",
+    ) -> LlmResult:
         calls.append({"prompt": prompt, "run_id": run_id})
         return LlmResult(
             model="fake/test-model",

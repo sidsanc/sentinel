@@ -89,7 +89,13 @@ def _extract_cost(response: Any) -> int:
         return 0
 
 
-async def complete(prompt: str, *, run_id: str, system: str | None = None) -> LlmResult:
+async def complete(
+    prompt: str,
+    *,
+    run_id: str,
+    system: str | None = None,
+    prompt_version: str = "unversioned",
+) -> LlmResult:
     """Send one prompt, get one normalised result back.
 
     Raises RetriableError or TerminalError. Never raises a provider-specific exception,
@@ -110,6 +116,9 @@ async def complete(prompt: str, *, run_id: str, system: str | None = None) -> Ll
         span.set_attribute("gen_ai.request.model", settings.primary_model)
         span.set_attribute("gen_ai.request.max_tokens", settings.max_tokens)
         span.set_attribute("sentinel.run_id", run_id)
+        # Which prompt produced this. When accuracy moves at M3 you must be able to
+        # say whether the prompt changed or the model did; without this you cannot.
+        span.set_attribute("sentinel.prompt_version", prompt_version)
 
         started = time.perf_counter()
         try:

@@ -30,6 +30,10 @@ from sentinel.llm import complete
 from sentinel.models import AlertIn, AlertOut, InvestigationOut
 from sentinel.telemetry import get_logger, get_tracer, setup_telemetry
 
+# Bump this whenever SYSTEM_PROMPT changes. It rides along on every span so a change in
+# measured quality can be attributed to the prompt or the model, never guessed at.
+PROMPT_VERSION = "m0-triage-v1"
+
 # M0's "intelligence". It is intentionally thin: the point of this milestone is the
 # plumbing, and a weak prompt makes that honest rather than hiding it behind a good one.
 SYSTEM_PROMPT = (
@@ -107,6 +111,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                         f"(severity {alert.severity}): {alert.summary}",
                         run_id=run_id,
                         system=SYSTEM_PROMPT,
+                        prompt_version=PROMPT_VERSION,
                     )
                 except TerminalError as exc:
                     raise HTTPException(status_code=502, detail=str(exc)) from exc
