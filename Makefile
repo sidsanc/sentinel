@@ -1,9 +1,10 @@
-.PHONY: help up down migrate dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
+.PHONY: help up down migrate preflight dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
 
 help:
 	@echo "make up        start Postgres + Jaeger + API, then run migrations"
 	@echo "make logs      follow the API logs"
 	@echo "make smoke     POST one alert and print the response"
+	@echo "make preflight verify the configured models actually exist"
 	@echo "make trace     open the Jaeger UI"
 	@echo "make test      run the test suite (starts its own Postgres container)"
 	@echo "make check-docker  lint + typecheck + tests, all in the container"
@@ -22,6 +23,11 @@ down:
 # Runs inside the container so it works regardless of what the host can load.
 migrate:
 	docker compose run --rm --no-deps app python -m sentinel.migrate
+
+# Ask each provider whether the configured model actually exists. A dead primary is
+# invisible at runtime -- the fallback answers and you still get 200 OK.
+preflight:
+	docker compose run --rm --no-deps app python -m sentinel.preflight
 
 # The API already runs as a compose service with --reload and ./src mounted, so `make up`
 # is normally all you need. This target is for running it directly on the host instead.
@@ -74,7 +80,7 @@ check: lint typecheck test
 # Everything that can run in the container runs there. Use this on Windows hosts where
 # Application Control blocks unsigned native DLLs (it blocks both tiktoken, which LiteLLM
 # imports, and the mypy binary itself). Same checks, same results.
-check-docker: lint typecheck-docker test-docker
+check-docker: lint typecheck-docker preflight test-docker
 
 clean:
 	docker compose down -v
