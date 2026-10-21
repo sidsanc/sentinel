@@ -22,6 +22,22 @@ Format:
 
 ---
 
+## D-021 — Milestone work lands through a pull request
+**Decided by:** the user, recorded by Claude Sonnet 5.5 (Cursor)
+**Date:** 2026-10-21
+**Verified by:** n/a — process. First use is M1.
+**Status:** active
+
+From M1 onward, **major work goes through GitHub PRs**, not a direct push to `main`. A
+milestone may be one PR or several; each PR is still one logical change. Small
+documentation-only updates (handover, a decision entry, a README status line) may still
+land on `main`.
+
+M0's history is already on `main` (pushed at the user's request before this rule). It is
+not rewritten.
+
+---
+
 ## D-020 — Plan v2.1: measure attributable recovery, then defer the rest
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21

@@ -47,6 +47,7 @@ make smoke               # one alert end to end
 **M1.** Cluster bootstrap (k3d + OpenTelemetry demo), flagd faults confirmed against the
 live config, Chaos Mesh for infra classes, SLO oracle, no-op/baseline arms, `ground_truth`
 role, leakage scanner, RCAEval manifest then adapter skeleton. Hours in `docs/HOURS.md`.
+**From M1, major work goes through PRs** (D-021), not a direct push to `main`.
 
 ## Needs a human
 

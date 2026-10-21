@@ -57,7 +57,8 @@ unaffected; `make check` is for Linux and CI.
 7. **Schema change ships its reversal in the same commit** — a `.down.sql` plus a
    `ROLLBACK.md` entry.
 8. **One logical change per commit.** Don't start a milestone before the current one's gate
-   is met.
+   is met. **Milestone work goes through a PR** (D-021), not a direct push to `main`. A
+   milestone may be several PRs. Doc-only nits may still land on `main`.
 9. **Update `HANDOVER.md` at the end of the session.** Five lines is enough.
 10. **Report a failing gate plainly.** 80% done with the gaps named beats "complete" that
     isn't.
