@@ -22,6 +22,30 @@ Format:
 
 ---
 
+## D-015 — Preflight has a strict mode, because SKIP is the wrong answer in CI
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** 3 of 4 tests failed first (the fourth passed immediately, which was itself a
+finding: see below). Two breaks — strict ignoring SKIP, and a missing model no longer failing
+— each failed exactly the test naming them. Real runs: with a key, plain and strict both pass;
+keyless, plain preflight exits 0 (SKIP) and strict exits 1.
+**Status:** active
+
+Preflight reports "could not check" (no API key, Ollama down) as SKIP and exits 0. That is
+right for a developer without a key and wrong for CI: a clean checkout with no credentials
+would run the whole gate, print two SKIPs, and go green having verified nothing — the exact
+scenario preflight was written for (D-005). `--strict` makes a check that could not run a
+failure, so green means the models were actually asked about. `make check-docker-strict` is
+what CI should run; plain `make preflight` and `make check-docker` are unchanged.
+
+**Finding for the docs phase:** the fourth test pins that a keyless run SKIPs. That passed
+before any change, and it contradicts BUILD_LOG 2026-10-15, which records a
+`FAIL ... NOT listed` for the keyless clean-clone scenario. By the code, that output cannot
+have come from a keyless run. It needs reproducing and the log correcting by a superseding
+entry (CONSTRAINTS #14 forbids editing it).
+
+---
+
 ## D-014 — The fallback is an explicit signal, not an inference from the model name
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21

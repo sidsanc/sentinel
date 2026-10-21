@@ -1,10 +1,11 @@
-.PHONY: help up down migrate preflight fallback-rate dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
+.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
 
 help:
 	@echo "make up        start Postgres + Jaeger + API, then run migrations"
 	@echo "make logs      follow the API logs"
 	@echo "make smoke     POST one alert and print the response"
 	@echo "make preflight verify the configured models actually exist"
+	@echo "make preflight-strict   same, but a check that could not run FAILS (use in CI)"
 	@echo "make fallback-rate     share of answers in the last 24h served by the fallback model"
 	@echo "make trace     open the Jaeger UI"
 	@echo "make test      run the test suite (starts its own Postgres container)"
@@ -29,6 +30,12 @@ migrate:
 # invisible at runtime -- the fallback answers and you still get 200 OK.
 preflight:
 	docker compose run --rm --no-deps app python -m sentinel.preflight
+
+# Same check, but a model that could not be checked (no API key, Ollama down) is a failure.
+# Plain `make preflight` exits 0 on SKIP, which is right for a developer without a key and
+# wrong for CI: a clean checkout with no credentials would pass having verified nothing.
+preflight-strict:
+	docker compose run --rm --no-deps app python -m sentinel.preflight --strict
 
 # A dead primary is invisible from outside -- the fallback answers and the request still
 # returns 200. This is the number that makes it visible: if it is not near zero, the primary
@@ -91,6 +98,9 @@ check: lint typecheck test
 # Application Control blocks unsigned native DLLs (it blocks both tiktoken, which LiteLLM
 # imports, and the mypy binary itself). Same checks, same results.
 check-docker: lint typecheck-docker preflight test-docker
+
+# What CI runs: check-docker with the strict preflight, so a run that verified nothing is red.
+check-docker-strict: lint typecheck-docker preflight-strict test-docker
 
 clean:
 	docker compose down -v
