@@ -380,3 +380,71 @@ CONSTRAINTS #14 forbids editing history, so these are corrections by addition:
 `14153c9` retry · `24ce7aa` identity · `30c61fd` pool · `d44b7fa` cost · `884b0c9` fallback ·
 `83314e7` strict preflight · `a95586a` test-database guard · `bdccb6d` invariants 4–5 ·
 `1468bba` migration round-trips · `d5d7f77` make test-docker · `32a9a3e` image hygiene.
+
+---
+
+## 2026-10-21 — Docs made true, and the plan amended to v2.1
+
+The previous entry left DoD gates 4 and 5 open: the code had been fixed, the docs still
+described the old system, and the v2 plan still specified a primary score its own faults
+could not measure. This session is documentation and a plan version. No production code
+changed. `make check-docker` was last verified in the Phase 0 session (53 tests).
+
+### What was wrong in the docs (Phase 1)
+
+- Milestone numbers written against v1 (audit log at M8, routing "at M8") after v2
+  inserted a cloud milestone. Superseded as D-018, not rewritten in place.
+- `CLAUDE.md` and `CONSTRAINTS.md` required `../agentic-program/docs/`, which is not in
+  this repository. Copied to `docs/inherited/` (D-019).
+- `CLAUDE.md` claimed M0 done, "check the `model` field", and an import rule for a
+  `src/harness/` that does not exist.
+- `README.md` and `docs/EXPLAIN-M0.md` described `uuid4` idempotency, `make check`,
+  `make dev` (no such target), and a pipeline that held no claim/lease.
+- `OPEN_QUESTIONS.md` leaned on an "OTel-Demo-derived RCAEval subset" that does not
+  exist, and still named `llama-3.3-70b-versatile` as the current default.
+- `docs/building-sentinel.html` was still v1. Removed; v1 lives at `docs/PLAN-v1.md`.
+- `.claude/` was untracked local spec-workflow scaffolding. Gitignored.
+
+The preflight discrepancy in the 2026-10-15 entry (FAIL vs SKIP) was already reproduced
+in the previous entry: a keyless run returns SKIP and exits 0. Nothing further to correct.
+
+### What changed in the plan (Phase 2)
+
+v2 is frozen at `docs/PLAN-v2.md`. `docs/PLAN.md` is now v2.1 (D-020):
+
+- Primary score is attributable recovery on flagd / bad-deploy faults, minus no-op,
+  beside a non-LLM baseline. Chaos Mesh faults are not scored recoveries; the agent
+  must not delete injector resources.
+- RCAEval is RE2-OB + RE3-OB. Confirm the manifest first. Replay adapter is in the M1
+  budget. RE1 is out of scope.
+- Leakage test and a separate `ground_truth` role.
+- Statistics: n ≥ 20 before quoting a rate; Wilson intervals; dev/test split at M3;
+  flake-tolerant CI.
+- Audit log and injection suite move to M6, ahead of write access.
+- Temporal owns incident control flow. Write tools are four declarative verbs.
+- State ledger, standing approvals, referee, and harness extraction deferred until
+  after M10.
+- Effort: remaining ~164 hrs, labelled as a forecast. `docs/HOURS.md` starts at M1.
+
+The two questions the audit left open are answered in D-020, because the remediation
+plan specified the answers: widen the four-verb set; keep referee and ledger out of
+the first release.
+
+### Status against the Definition of Done (M0)
+
+| Gate | State |
+|---|---|
+| 1 — It runs | **Pass.** Last verified in the Phase 0 session. |
+| 2 — It is correct | **Pass.** 53 tests, each new invariant break-verified in Phase 0. |
+| 3 — It is measured | **Pass for M0.** |
+| 4 — Someone else can use it | **Pass.** README, EXPLAIN-M0, CLAUDE.md and the inherited conventions now describe the system that exists. |
+| 5 — It is recorded | **Pass.** D-018–D-020, OPEN_QUESTIONS corrections, PLAN v2.1, this entry. |
+
+**M0 can close** once a human adds the retry line to `SPEC.md`. That file is never
+edited by a coding agent.
+
+### Still true from the previous entry
+
+The route is still synchronous. Alert and incident are still one id. Alertmanager's
+grouped webhook is still not accepted. There is still no alert on fallback rate. Hours
+for M0 were still not tracked. Commits are still unpushed.
