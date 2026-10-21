@@ -105,6 +105,29 @@ def _answering_provider(response: Any, requested: str) -> str:
     return _provider_of(str(requested_name or requested))
 
 
+def _without_provider(model: str) -> str:
+    """`groq/openai/gpt-oss-120b` -> "openai/gpt-oss-120b"; a bare name is unchanged."""
+    return model.partition("/")[2] if "/" in model else model
+
+
+def _fallback_used(answered: str, provider: str, primary: str, fallback: str) -> bool:
+    """Did the fallback answer, rather than the primary?
+
+    Not decidable by comparing the requested and answered model names, which is what
+    "check the model field" amounted to: the Groq primary answers "openai/gpt-oss-120b" to a
+    request for "groq/openai/gpt-oss-120b", so a healthy primary differs from its own request
+    by a prefix every time. Two signals instead, from the shapes in tests/recorded.py:
+
+      * the answering provider is not the primary's provider (Groq -> Ollama), or
+      * the answered name is the fallback's and not the primary's (same-provider fallback).
+    """
+    primary_names = {primary, _without_provider(primary)}
+    fallback_names = {fallback, _without_provider(fallback)}
+    if provider and provider != _provider_of(primary):
+        return True
+    return answered in fallback_names and answered not in primary_names
+
+
 def _extract_cost(response: Any, provider: str) -> tuple[int | None, str]:
     """What the call cost, and where that number came from: (microdollars, source).
 
@@ -218,6 +241,10 @@ async def complete(
         usage = getattr(response, "usage", None)
         provider = _answering_provider(response, settings.primary_model)
         cost_microdollars, cost_source = _extract_cost(response, provider)
+        answered = str(getattr(response, "model", settings.primary_model))
+        fallback_used = _fallback_used(
+            answered, provider, settings.primary_model, settings.fallback_model
+        )
         result = LlmResult(
             # The model that actually answered, which is not always the one requested --
             # that is the whole point of the fallback.
@@ -229,6 +256,7 @@ async def complete(
             cost_source=cost_source,
             latency_ms=latency_ms,
             finish_reason=finish_reason,
+            fallback_used=fallback_used,
         )
 
         span.set_attribute("gen_ai.response.model", result.model)
@@ -238,10 +266,20 @@ async def complete(
         if result.cost_microdollars is not None:
             span.set_attribute("sentinel.cost_microdollars", result.cost_microdollars)
         span.set_attribute("sentinel.cost_source", result.cost_source)
+        # Explicit, because comparing request and response model names cannot tell a healthy
+        # primary from a dead one. See _fallback_used.
+        span.set_attribute("sentinel.fallback_used", result.fallback_used)
         span.set_attribute("sentinel.latency_ms", result.latency_ms)
         if result.finish_reason:
             span.set_attribute("sentinel.finish_reason", result.finish_reason)
 
+        if result.fallback_used:
+            # A 200 that hides a dead primary is the failure D-005 was. Say it out loud.
+            log.warning(
+                "llm.fallback",
+                requested=settings.primary_model,
+                answered=result.model,
+            )
         if result.finish_reason == "length":
             log.warning("llm.truncated", max_tokens=settings.max_tokens)
         if result.cost_source == "unknown":
@@ -252,6 +290,7 @@ async def complete(
             model=result.model,
             cost_microdollars=result.cost_microdollars,
             cost_source=result.cost_source,
+            fallback_used=result.fallback_used,
             latency_ms=result.latency_ms,
         )
         return result

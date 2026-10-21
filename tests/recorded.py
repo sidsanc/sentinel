@@ -78,3 +78,24 @@ def no_cost_information(*, content: str | None = "ok") -> SimpleNamespace:
         content=content,
         hidden={"custom_llm_provider": None, "litellm_model_name": "groq/some-new-model"},
     )
+
+
+# --- NOT RECORDED -------------------------------------------------------------------------
+# Everything above came from real calls. This one is constructed, because reproducing it
+# needs an OpenAI key. It exists to cover one case: a cross-provider fallback whose answering
+# model is a dated variant of the configured name ("gpt-4o-mini" -> "gpt-4o-mini-2024-07-18"),
+# so the name cannot match and only the provider can say it was the fallback. The dated-name
+# behaviour is OpenAI's documented one; the hidden-params shape is assumed to follow Ollama's.
+# Replace with a real capture the first time an OpenAI key is available.
+
+
+def synthetic_openai_dated_fallback(*, content: str | None = "ok") -> SimpleNamespace:
+    return response(
+        model="gpt-4o-mini-2024-07-18",
+        content=content,
+        hidden={
+            "custom_llm_provider": "openai",
+            "response_cost": 1.2e-05,
+            "litellm_model_name": "groq/openai/gpt-oss-120b",
+        },
+    )

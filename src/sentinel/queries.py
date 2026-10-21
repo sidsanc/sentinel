@@ -65,16 +65,16 @@ INSERT_INVESTIGATION = """
 insert into investigations (
     run_id, model, hypothesis,
     prompt_tokens, completion_tokens, cost_microdollars, latency_ms,
-    cost_source, outcome, error, finish_reason
+    cost_source, outcome, error, finish_reason, fallback_used
 )
-values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 returning id, created_at
 """
 
 SELECT_INVESTIGATIONS_BY_RUN_ID = """
 select id, created_at, model, hypothesis,
        prompt_tokens, completion_tokens, cost_microdollars, latency_ms,
-       cost_source, outcome, error, finish_reason
+       cost_source, outcome, error, finish_reason, fallback_used
 from investigations
 where run_id = $1
 order by created_at asc, id asc

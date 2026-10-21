@@ -100,6 +100,8 @@ class LlmResult(BaseModel):
     cost_source: str = "litellm"
     latency_ms: int
     finish_reason: str | None = None
+    # True when the fallback model answered. See llm._fallback_used for how it is decided.
+    fallback_used: bool = False
 
 
 class InvestigationOut(BaseModel):
@@ -115,6 +117,7 @@ class InvestigationOut(BaseModel):
     outcome: str = "ok"  # ok | failed. A failed attempt is a row, not an absence.
     error: str | None = None
     finish_reason: str | None = None
+    fallback_used: bool = False
 
 
 class AlertOut(BaseModel):

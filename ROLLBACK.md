@@ -91,6 +91,17 @@ response, **not** the status code — a dead primary still returns `200`.
 
 Newest first. One entry per irreversible-ish change.
 
+### 2026-10-21 · `004_fallback_used` — investigations gain `fallback_used`
+**Change:** `migrations/004_fallback_used.sql`; the API, span and log now carry the flag; `make fallback-rate` added.
+**Reversal:** revert the commit, then apply `migrations/004_fallback_used.down.sql` by hand and
+`delete from schema_migrations where version = '004_fallback_used';` (code first, as for 002).
+**Lossy:** which answers came from the fallback is forgotten, and with it the only queryable
+record that the primary was ever down.
+**Backfill caveat:** existing `ollama/%` rows were marked as fallback answers. True today
+because the primary has always been a hosted model; it is a statement about history, not a
+measurement.
+**Re-check after:** `make up && make check-docker`, then `make fallback-rate`.
+
 ### 2026-10-21 · `003_honest_cost_and_attempts` — nullable cost, failed-attempt rows
 **Change:** `investigations.cost_microdollars` becomes nullable; adds `cost_source`,
 `outcome`, `error`, `finish_reason`; a check that a failed row carries no cost.

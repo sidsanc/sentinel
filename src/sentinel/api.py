@@ -141,6 +141,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                         "failed",
                         str(exc)[:1000],
                         None,
+                        False,  # nothing answered, so nothing fell back
                     )
                     await conn.execute(queries.RELEASE_ALERT, alert.run_id)
                 if isinstance(exc, TerminalError):
@@ -169,6 +170,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                     "ok",
                     None,
                     result.finish_reason,
+                    result.fallback_used,
                 )
                 await conn.execute(queries.MARK_INVESTIGATED, alert.run_id)
             claim.status = "investigated"

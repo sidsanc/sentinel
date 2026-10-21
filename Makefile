@@ -1,10 +1,11 @@
-.PHONY: help up down migrate preflight dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
+.PHONY: help up down migrate preflight fallback-rate dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
 
 help:
 	@echo "make up        start Postgres + Jaeger + API, then run migrations"
 	@echo "make logs      follow the API logs"
 	@echo "make smoke     POST one alert and print the response"
 	@echo "make preflight verify the configured models actually exist"
+	@echo "make fallback-rate     share of answers in the last 24h served by the fallback model"
 	@echo "make trace     open the Jaeger UI"
 	@echo "make test      run the test suite (starts its own Postgres container)"
 	@echo "make check-docker  lint + typecheck + tests, all in the container"
@@ -28,6 +29,12 @@ migrate:
 # invisible at runtime -- the fallback answers and you still get 200 OK.
 preflight:
 	docker compose run --rm --no-deps app python -m sentinel.preflight
+
+# A dead primary is invisible from outside -- the fallback answers and the request still
+# returns 200. This is the number that makes it visible: if it is not near zero, the primary
+# is down or flapping.
+fallback-rate:
+	@docker compose exec -T postgres psql -U sentinel -d sentinel -c "select count(*) filter (where outcome = 'ok') as answered, count(*) filter (where outcome = 'ok' and fallback_used) as via_fallback, round(100.0 * count(*) filter (where outcome = 'ok' and fallback_used) / nullif(count(*) filter (where outcome = 'ok'), 0), 1) as fallback_pct from investigations where created_at > now() - interval '24 hours'"
 
 # The API already runs as a compose service with --reload and ./src mounted, so `make up`
 # is normally all you need. This target is for running it directly on the host instead.

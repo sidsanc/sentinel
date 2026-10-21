@@ -22,6 +22,32 @@ Format:
 
 ---
 
+## D-014 — The fallback is an explicit signal, not an inference from the model name
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** 5 tests failed first. Five breaks (naive name comparison; provider signal
+removed; span attribute removed; warning log removed; flag not persisted) each failed the
+tests naming them. **One break initially survived** — removing the provider signal left all
+30 tests green — which showed that signal was untested, not unnecessary; a test for the case
+only it can detect was added, and the break then failed it.
+**Status:** active
+
+"Check the `model` field, never just the status code" was the repo's standing advice for a dead
+primary (CLAUDE.md rule 3, HANDOVER, README). It does not work: the Groq primary answers
+`openai/gpt-oss-120b` to a request for `groq/openai/gpt-oss-120b`, so a healthy primary
+differs from its own request by a prefix on every call, and "compare them" cannot tell health
+from failure. The answering provider is read from `custom_llm_provider`, falling back to the
+requested name only when it is absent (the two paths disagree; see D-013).
+
+`fallback_used` is now on the span (`sentinel.fallback_used`), in the log (a `llm.fallback`
+warning), in the response, and persisted, so the rate is a query: `make fallback-rate`.
+
+**Honest limits.** One detection case rests on a *synthetic* response (a dated model name from
+a cross-provider fallback) because no OpenAI key was available; `tests/recorded.py` labels it.
+Replace it with a real capture when one exists. There is still no alert on the rate; that
+belongs to M9. Until then the signal exists and is visible, but someone has to look.
+
+---
 ## D-013 — Cost can be unknown, failures are ledger rows, empty answers are errors
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21
