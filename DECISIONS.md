@@ -22,6 +22,30 @@ Format:
 
 ---
 
+## D-012 — No database connection is held across a model call
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** reproduced first — with a pool of 10 and 25 concurrent alerts, peak
+concurrency inside the model call was exactly 10, and one connection was busy during the
+call. After the change both tests pass; putting the call back inside a held connection fails
+exactly those two tests and nothing else.
+**Status:** active
+
+The handler borrowed a connection for the whole request, including the model call, so each
+in-flight alert pinned one of ten connections for as long as the model took (39 s for the
+local fallback). The pool, not the model, was the concurrency ceiling, and the M10 load test
+runs 20 concurrent incidents.
+
+The handler is now three short database phases (claim, record, read back) around one model
+call that holds none. No schema change; reversal is `git revert`.
+
+**Still true, and not fixed here:** the route answers synchronously with the hypothesis. That
+contract cannot survive M6, where an incident is a durable workflow that may wait hours for
+approval. It will change to "accepted" then. The `api.py` docstring now says so rather than
+claiming the move to LangGraph is "a move rather than a rewrite".
+
+---
+
 ## D-011 — Alert identity comes from the alert, with an explicit `run_id` still winning
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21

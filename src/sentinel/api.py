@@ -27,6 +27,8 @@ incident workflow (M6) cannot. The response contract will change to "accepted" t
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 import structlog
@@ -78,7 +80,6 @@ async def health() -> dict[str, str]:
 @app.post("/alerts", response_model=AlertOut)
 async def receive_alert(alert: AlertIn) -> AlertOut:
     run_id = str(alert.run_id)
-    settings = get_settings()
     # bind() attaches run_id to every subsequent log line in this request, so you can
     # grep one incident out of a busy log without threading the id through by hand.
     structlog.contextvars.bind_contextvars(run_id=run_id)
@@ -89,85 +90,68 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
         span.set_attribute("sentinel.service", alert.service)
         span.set_attribute("sentinel.severity", str(alert.severity))
 
-        async with db.acquire() as conn:
-            # -- step 1: persist the alert, or take over a stranded one ----------------
-            row = await conn.fetchrow(
-                queries.INSERT_ALERT,
-                alert.run_id,
-                alert.source,
-                alert.service,
-                str(alert.severity),
-                alert.summary,
-                json.dumps(alert.raw),
-            )
-            reclaimed = False
-            if row is None:
-                # ON CONFLICT DO NOTHING fired: this run_id has arrived before. That alone
-                # does not make it a duplicate. If it was never investigated -- the model
-                # failed and the caller is retrying, or the worker died -- try to claim it.
-                row = await conn.fetchrow(queries.CLAIM_ALERT, alert.run_id, settings.claim_lease_s)
-                reclaimed = row is not None
+        # The handler is three short database phases around one long model call, and no
+        # connection is held across the call. A model call takes seconds to tens of seconds
+        # and the pool has ten connections: holding one per in-flight alert would make the
+        # database pool, not the model, the concurrency limit. See
+        # tests/test_invariant_no_connection_held_during_model_call.py.
 
-            claimed = row is not None
-            deduplicated = not claimed
-            span.set_attribute("sentinel.deduplicated", deduplicated)
-            span.set_attribute("sentinel.reclaimed", reclaimed)
+        # -- phase 1: persist the alert, or take over a stranded one -------------------
+        claim = await _claim(alert)
+        span.set_attribute("sentinel.deduplicated", not claim.owned)
+        span.set_attribute("sentinel.reclaimed", claim.reclaimed)
 
-            if not claimed:
-                # Finished, or another request is mid-call right now. Either way there is
-                # nothing for this delivery to do, and calling the model again would pay
-                # twice for one incident.
-                existing = await conn.fetchrow(queries.SELECT_ALERT_BY_RUN_ID, alert.run_id)
-                if existing is None:
-                    raise HTTPException(status_code=500, detail="alert vanished mid-request")
-                log.info("alert.deduplicated", status=existing["status"])
-                created_at = existing["created_at"]
-                status = existing["status"]
-            else:
-                created_at = row["created_at"]
-                status = "investigated"
-                log.info("alert.reclaimed" if reclaimed else "alert.stored")
+        if not claim.owned:
+            # Finished, or another request is mid-call right now. Either way there is
+            # nothing for this delivery to do, and calling the model again would pay twice
+            # for one incident.
+            log.info("alert.deduplicated", status=claim.status)
+        else:
+            log.info("alert.reclaimed" if claim.reclaimed else "alert.stored")
 
-                # -- step 2: ask a model ---------------------------------------------
-                try:
-                    result = await complete(
-                        f"Alert from {alert.source} on service '{alert.service}' "
-                        f"(severity {alert.severity}): {alert.summary}",
-                        run_id=run_id,
-                        system=SYSTEM_PROMPT,
-                        prompt_version=PROMPT_VERSION,
-                    )
-                except Exception as exc:
-                    # Whatever went wrong, give the claim back first. Otherwise the alert
-                    # sits 'investigating' until the lease runs out and the retry the
-                    # caller is about to make is turned away.
+            # -- phase 2: ask a model (no connection held) -----------------------------
+            try:
+                result = await complete(
+                    f"Alert from {alert.source} on service '{alert.service}' "
+                    f"(severity {alert.severity}): {alert.summary}",
+                    run_id=run_id,
+                    system=SYSTEM_PROMPT,
+                    prompt_version=PROMPT_VERSION,
+                )
+            except Exception as exc:
+                # Whatever went wrong, give the claim back first. Otherwise the alert sits
+                # 'investigating' until the lease runs out and the retry the caller is about
+                # to make is turned away.
+                async with db.acquire() as conn:
                     await conn.execute(queries.RELEASE_ALERT, alert.run_id)
-                    if isinstance(exc, TerminalError):
-                        raise HTTPException(status_code=502, detail=str(exc)) from exc
-                    if isinstance(exc, RetriableError):
-                        # 503 + Retry-After is the honest status: try again later.
-                        raise HTTPException(
-                            status_code=503, detail=str(exc), headers={"Retry-After": "5"}
-                        ) from exc
-                    raise
+                if isinstance(exc, TerminalError):
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+                if isinstance(exc, RetriableError):
+                    # 503 + Retry-After is the honest status: try again later.
+                    raise HTTPException(
+                        status_code=503, detail=str(exc), headers={"Retry-After": "5"}
+                    ) from exc
+                raise
 
-                # -- step 3: record the attempt and its cost, and mark the alert done ---
-                # One transaction: an investigation row without the status flip would let
-                # the next delivery pay for the same alert again.
-                async with conn.transaction():
-                    await conn.fetchrow(
-                        queries.INSERT_INVESTIGATION,
-                        alert.run_id,
-                        result.model,
-                        result.text,
-                        result.prompt_tokens,
-                        result.completion_tokens,
-                        result.cost_microdollars,
-                        result.latency_ms,
-                    )
-                    await conn.execute(queries.MARK_INVESTIGATED, alert.run_id)
+            # -- phase 3: record the attempt and its cost, and mark the alert done -----
+            # One transaction: an investigation row without the status flip would let the
+            # next delivery pay for the same alert again.
+            async with db.acquire() as conn, conn.transaction():
+                await conn.fetchrow(
+                    queries.INSERT_INVESTIGATION,
+                    alert.run_id,
+                    result.model,
+                    result.text,
+                    result.prompt_tokens,
+                    result.completion_tokens,
+                    result.cost_microdollars,
+                    result.latency_ms,
+                )
+                await conn.execute(queries.MARK_INVESTIGATED, alert.run_id)
+            claim.status = "investigated"
 
-            # -- step 4: read back what this incident has cost so far ----------------
+        # -- read back what this incident has cost so far ------------------------------
+        async with db.acquire() as conn:
             investigations = await conn.fetch(queries.SELECT_INVESTIGATIONS_BY_RUN_ID, alert.run_id)
             cost_row = await conn.fetchrow(queries.SELECT_RUN_COST, alert.run_id)
 
@@ -179,11 +163,54 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
             service=alert.service,
             severity=alert.severity,
             summary=alert.summary,
-            created_at=created_at,
-            deduplicated=deduplicated,
-            status=status,
+            created_at=claim.created_at,
+            deduplicated=not claim.owned,
+            status=claim.status,
             investigations=[InvestigationOut(**dict(r)) for r in investigations],
             total_cost_microdollars=total,
+        )
+
+
+@dataclass
+class _Claim:
+    """The outcome of phase 1: did this request win the right to investigate?"""
+
+    owned: bool  # True: this request must now call the model
+    reclaimed: bool  # True: the alert pre-existed and was taken over, not newly inserted
+    created_at: datetime
+    status: str
+
+
+async def _claim(alert: AlertIn) -> _Claim:
+    settings = get_settings()
+    async with db.acquire() as conn:
+        row = await conn.fetchrow(
+            queries.INSERT_ALERT,
+            alert.run_id,
+            alert.source,
+            alert.service,
+            str(alert.severity),
+            alert.summary,
+            json.dumps(alert.raw),
+        )
+        if row is not None:
+            return _Claim(owned=True, reclaimed=False, created_at=row["created_at"], status="")
+
+        # ON CONFLICT DO NOTHING fired: this run_id has arrived before. That alone does not
+        # make it a duplicate. If it was never investigated -- the model failed and the
+        # caller is retrying, or the worker died -- try to claim it.
+        row = await conn.fetchrow(queries.CLAIM_ALERT, alert.run_id, settings.claim_lease_s)
+        if row is not None:
+            return _Claim(owned=True, reclaimed=True, created_at=row["created_at"], status="")
+
+        existing = await conn.fetchrow(queries.SELECT_ALERT_BY_RUN_ID, alert.run_id)
+        if existing is None:
+            raise HTTPException(status_code=500, detail="alert vanished mid-request")
+        return _Claim(
+            owned=False,
+            reclaimed=False,
+            created_at=existing["created_at"],
+            status=existing["status"],
         )
 
 
