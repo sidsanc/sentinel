@@ -7,6 +7,7 @@ bug this project exists to catch -- and by M6 those bugs are the whole point.
 The *model* is faked, because it must be: tests have to be deterministic and free.
 """
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 
 import asyncpg
@@ -17,6 +18,7 @@ from sentinel import db
 from sentinel.config import get_settings
 from sentinel.migrate import apply_migrations
 from sentinel.models import LlmResult
+from tests.safety import ensure_database, require_test_database, require_test_database_name
 
 
 @pytest.fixture(scope="session")
@@ -37,6 +39,10 @@ def postgres_url() -> Iterator[str]:
 
     existing = os.environ.get("SENTINEL_TEST_DATABASE_URL")
     if existing:
+        # The fixtures truncate tables. Never against a database that is not clearly a test
+        # one -- make test-docker once pointed this at the database the app uses.
+        require_test_database(existing)
+        asyncio.run(ensure_database(existing))
         yield existing
         return
 
@@ -71,6 +77,9 @@ async def pool(_migrated: None) -> AsyncIterator[asyncpg.Pool]:
     p = await db.connect()
     # Each test starts from an empty table set. Cascade cleans investigations too.
     async with p.acquire() as conn:
+        # Second line of defence, checked against the server rather than the URL we were
+        # handed: whatever got us here, we are about to truncate THIS database.
+        require_test_database_name(await conn.fetchval("select current_database()"))
         await conn.execute("truncate alerts cascade")
     yield p
     await db.disconnect()

@@ -65,7 +65,9 @@ trace:
 test:
 	uv run pytest -q
 
-# Runs inside the app container against the compose Postgres. Use this when the host
+# Runs inside the app container against the compose Postgres -- but a separate database,
+# sentinel_test, created on demand. The suite truncates tables, and it used to do that to the
+# database the running app uses. Use this when the host
 # cannot load native extension DLLs (Windows Application Control blocks tiktoken, which
 # LiteLLM imports on load). Needs `make up` first.
 test-docker:
@@ -73,7 +75,7 @@ test-docker:
 	@# fixture setup, which reads as six broken tests rather than "the stack is down".
 	docker compose up -d --wait postgres
 	docker compose run --rm --no-deps \
-		-e SENTINEL_TEST_DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel \
+		-e SENTINEL_TEST_DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel_test \
 		-e SENTINEL_TRACES_ENABLED=false \
 		app pytest -q
 

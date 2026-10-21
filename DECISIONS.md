@@ -22,6 +22,33 @@ Format:
 
 ---
 
+## D-016 — The test suite may only run against a database named for testing
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** the hazard was observed, not inferred: after several suite runs the dev
+database held 25 fake-model alerts, visible in `make fallback-rate`. After the change, running
+the suite with the dev database as the target is refused at fixture setup with a clear message
+and the 25 rows were still there afterwards. Two breaks (guard accepts anything; guard fooled
+by a name merely ending in "test", e.g. `latest`) each failed the safety tests.
+**Status:** active
+
+`make test-docker` pointed the suite at the compose database the running app uses, and the
+`pool` fixture truncates `alerts cascade` before each test. Running the tests destroyed
+development data and filled it with fixtures. Harmless at M0, because the data was
+disposable; M1 adds ground-truth tables with a foreign key to alerts, and a cascade would
+take them with it.
+
+Now: `make test-docker` uses a separate `sentinel_test` database, created on demand. The
+suite refuses to start unless the database is named `test` or ends `_test`, checked twice —
+against the URL at session start and against `select current_database()` immediately before
+the truncate, since the second is what the server actually says. It is a refusal, not a
+convention, because a convention is precisely what the old target violated.
+
+Cleanup done as part of this: the 25 polluting rows and one live verification row were
+removed from the dev database with `truncate alerts cascade`.
+
+---
+
 ## D-015 — Preflight has a strict mode, because SKIP is the wrong answer in CI
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21

@@ -91,7 +91,16 @@ response, **not** the status code — a dead primary still returns `200`.
 
 Newest first. One entry per irreversible-ish change.
 
-### 2026-10-21 · `004_fallback_used` — investigations gain `fallback_used`
+### 2026-10-21 · test suite moves to a `sentinel_test` database
+**Change:** `make test-docker` targets `.../sentinel_test` (created on demand by the suite);
+the suite refuses to run against any database not named `test` or ending `_test`.
+**Reversal:** `git revert` the commit. To remove the database:
+`docker compose exec postgres psql -U sentinel -d postgres -c "drop database sentinel_test"`.
+No application schema or data is involved.
+**Watch for:** anyone who runs `SENTINEL_TEST_DATABASE_URL` against the dev database by hand
+will now get a refusal. That is the point; do not weaken it to make a run pass.
+
+### 2026-10-21 · ``004_fallback_used`` — investigations gain `fallback_used`
 **Change:** `migrations/004_fallback_used.sql`; the API, span and log now carry the flag; `make fallback-rate` added.
 **Reversal:** revert the commit, then apply `migrations/004_fallback_used.down.sql` by hand and
 `delete from schema_migrations where version = '004_fallback_used';` (code first, as for 002).
