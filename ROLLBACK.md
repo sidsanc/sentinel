@@ -91,6 +91,18 @@ response, **not** the status code — a dead primary still returns `200`.
 
 Newest first. One entry per irreversible-ish change.
 
+### 2026-10-21 · alert identity derived from `fingerprint` + `starts_at`
+**Change:** `POST /alerts` accepts two optional fields, `fingerprint` and `starts_at`; when
+both are present and no `run_id` is given, `run_id` is a uuid5 of (source, fingerprint,
+starts_at in UTC). No schema change.
+**Reversal:** `git revert` the commit. Callers that send only the old fields are unaffected.
+**What does not undo cleanly:** run_ids already stored were derived, and a reverted API will
+give a redelivery of those alerts a random id, so they stop deduplicating. Harmless at M0
+(no one depends on it yet), but from M1 on, alerts are ground-truth-linked and this would
+split an incident in two.
+**Never change:** `_IDENTITY_NAMESPACE` in `models.py`. Doing so re-keys every stored alert.
+**Re-check after:** `make check-docker`.
+
 ### 2026-10-21 · `002_alert_status` — alerts gain `status` and `claimed_at`
 **Change:** `migrations/002_alert_status.sql`, with the API changes that read and write it.
 **Reversal:** code first, then schema. Revert the commit (the old handler does not know the

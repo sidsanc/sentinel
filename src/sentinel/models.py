@@ -7,12 +7,12 @@ None that surfaces as a confusing error three layers deeper.
 Read this file first when you want to know what the system actually handles.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 
 class Severity(StrEnum):
@@ -21,11 +21,36 @@ class Severity(StrEnum):
     info = "info"
 
 
+# Fixed, arbitrary, and never to change: derived identities are uuid5 of this namespace, so
+# changing it would give every already-stored alert a new identity and break deduplication.
+_IDENTITY_NAMESPACE = UUID("5e7d1a50-0b7e-4f0a-9a4e-7a1c6f0d2b11")
+_TIMESTAMP = TypeAdapter(datetime)
+
+
+def derive_run_id(source: str, fingerprint: str, starts_at: datetime) -> UUID:
+    """The incident identity of one firing of one alert.
+
+    The same alert redelivered has the same (source, fingerprint, starts_at), so it maps to
+    the same id. The same alert firing again later has a different starts_at, so it is a new
+    incident. The instant is normalised to UTC so "04:00Z" and "21:00-07:00" are one firing.
+    """
+    instant = starts_at.astimezone(UTC) if starts_at.tzinfo else starts_at.replace(tzinfo=UTC)
+    return uuid5(_IDENTITY_NAMESPACE, f"{source}\n{fingerprint}\n{instant.isoformat()}")
+
+
 class AlertIn(BaseModel):
     """What a caller POSTs to /alerts.
 
-    run_id is optional: supply it to make delivery idempotent (send the same alert twice,
-    get one incident), omit it and one is generated.
+    Identity is decided in this order:
+
+      1. `run_id`, if the caller supplied one. Always wins.
+      2. Otherwise `source` + `fingerprint` + `starts_at`, when both of the latter are
+         given. This is what Alertmanager-style senders provide, and what makes a repeated
+         notification of one firing collapse onto one incident without the sender
+         cooperating.
+      3. Otherwise a random id. With nothing to key on there is no safe way to deduplicate,
+         and guessing (hashing the summary, say) would silently merge a recurrence into an
+         old incident. So it is not deduplicated, deliberately.
     """
 
     run_id: UUID = Field(default_factory=uuid4)
@@ -33,7 +58,27 @@ class AlertIn(BaseModel):
     service: str = Field(min_length=1, max_length=128, examples=["checkout"])
     severity: Severity = Severity.warning
     summary: str = Field(min_length=1, max_length=2000)
+    fingerprint: str | None = Field(default=None, min_length=1, max_length=256)
+    starts_at: datetime | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_identity(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or data.get("run_id") is not None:
+            return data
+        source, fingerprint, starts_at = (
+            data.get("source"),
+            data.get("fingerprint"),
+            data.get("starts_at"),
+        )
+        if not (isinstance(source, str) and isinstance(fingerprint, str) and starts_at):
+            return data
+        try:
+            parsed = _TIMESTAMP.validate_python(starts_at)
+        except ValueError:
+            return data  # a malformed starts_at is reported by its own field validation
+        return {**data, "run_id": derive_run_id(source, fingerprint, parsed)}
 
 
 class LlmResult(BaseModel):

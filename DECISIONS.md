@@ -22,6 +22,35 @@ Format:
 
 ---
 
+## D-011 — Alert identity comes from the alert, with an explicit `run_id` still winning
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** failing tests first (two of six failed for the stated reason), then four
+separate break-verifications, each failing exactly the one test that names the broken
+property: no derivation, no UTC normalisation, `starts_at` omitted from the key, `source`
+omitted from the key.
+**Status:** active
+
+The idempotency invariant held only for senders that invent a UUID. Real ones do not:
+Alertmanager sends a `fingerprint` and `startsAt` and repeats the notification, so every
+redelivery got a fresh `uuid4` and opened a duplicate incident. The old test supplied the
+one thing a real sender never does.
+
+Identity is `(source, fingerprint, starts_at)`: the same firing redelivered collapses, the
+same alert firing again later is a new incident, and an explicit `run_id` still wins. With
+none of those, the alert gets a random id and is not deduplicated.
+
+Rejected: hashing the summary as a last resort. It would silently merge next week's outage
+into this week's, which is worse than a duplicate.
+
+Not done: accepting Alertmanager's full grouped webhook body (a list of alerts under one
+`groupKey`). That is an adapter, and the real shape should be confirmed against a live
+Alertmanager before any code depends on it (CONSTRAINTS #2). It belongs with M1, when a real
+alert source exists. Also open: one id still serves as both "alert" and "incident", though
+several alerts usually fire for one incident. Revisit at M3.
+
+---
+
 ## D-010 — An alert's arrival and its investigation are separate states
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21
