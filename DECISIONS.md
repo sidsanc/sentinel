@@ -22,6 +22,37 @@ Format:
 
 ---
 
+## D-010 — An alert's arrival and its investigation are separate states
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** reproduced first — a failing test showed the retry returning `200`
+`deduplicated` with no investigation and the log reading `alert.stored` then
+`alert.deduplicated`. Then fixed, then break-verified twice: skipping the claim fails only
+`test_retry_after_model_failure_reaches_the_model`; letting the claim ignore status fails
+`test_concurrent_duplicate_delivery_calls_the_model_once` (message: "the model was called 2
+times") and the original idempotency test.
+**Status:** active
+
+The M0 handler told callers to retry a failed model call (`503` + `Retry-After`) and then
+turned the retry away: the alert row already existed, so `ON CONFLICT DO NOTHING` was read as
+"already handled". The invariant test for that path asserted only that the alert survived. It
+did not assert that a retry could succeed, so the contract was broken while green.
+
+Fix: a status column (`received` → `investigating` → `investigated`) and a lease. The request
+that inserts the row owns the claim. A conflicting delivery must win `CLAIM_ALERT` before it
+may call the model; one `UPDATE` is the mutual exclusion. On any failure the claim is
+released so the retry works; a dead worker's claim expires after `claim_lease_s` (180 s, above
+the slowest legitimate primary-timeout-then-fallback).
+
+Rejected: deleting the alert row on failure. That violates invariant 1 (an alert is never
+lost to a provider outage), the property the row exists to guarantee.
+
+**Spec impact, for the human:** `SPEC.md` says it is never edited by a coding agent, so it is
+untouched. It needs one added line under "Failure scenarios": *model failure then retry →
+the retry is investigated, not deduplicated.*
+
+---
+
 ## D-009 — Remove the vendored kfc spec-workflow rather than adopt it
 **Decided by:** Claude Opus 5 (Claude Code), at the user's direction
 **Date:** 2026-10-15

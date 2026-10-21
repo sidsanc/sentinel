@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     max_tokens: int = 512
     model_timeout_s: float = 60.0
 
+    # How long one request may hold the claim on an alert before another delivery can take
+    # it over. It must exceed the slowest legitimate model call -- the primary timing out
+    # and then the fallback running -- or a slow call would be mistaken for a dead one and
+    # the alert investigated twice.
+    claim_lease_s: float = 180.0
+
     log_level: str = "INFO"
 
 

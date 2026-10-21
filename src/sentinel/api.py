@@ -5,14 +5,23 @@ system as it exists today.
 
     HTTP request
       -> Pydantic validates the body            (models.AlertIn)
-      -> write the alert                        (queries.INSERT_ALERT, idempotent)
+      -> write the alert, or claim a stranded one (queries.INSERT_ALERT / CLAIM_ALERT)
       -> ask a model for a hypothesis           (llm.complete)
-      -> write the attempt and what it cost     (queries.INSERT_INVESTIGATION)
+      -> write the attempt and mark it done     (queries.INSERT_INVESTIGATION, one transaction)
       -> read the total cost back               (queries.SELECT_RUN_COST)
       -> HTTP response
 
+An alert has three states, because "it arrived" and "it was investigated" are different
+facts and conflating them made a retry silently do nothing:
+
+    received -> investigating -> investigated
+        ^             |
+        +-------------+   (the model call failed: hand it back so the retry can work)
+
 Every one of those steps becomes a node in the LangGraph state machine at M3. The shape
-is deliberately the same now, so that migration is a move rather than a rewrite.
+is deliberately the same now, so that migration is a move rather than a rewrite -- with
+one honest caveat: this route answers synchronously with the hypothesis, and a durable
+incident workflow (M6) cannot. The response contract will change to "accepted" then.
 """
 
 import json
@@ -25,6 +34,7 @@ from fastapi import FastAPI, HTTPException
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from sentinel import db, queries
+from sentinel.config import get_settings
 from sentinel.errors import RetriableError, TerminalError
 from sentinel.llm import complete
 from sentinel.models import AlertIn, AlertOut, InvestigationOut
@@ -68,6 +78,7 @@ async def health() -> dict[str, str]:
 @app.post("/alerts", response_model=AlertOut)
 async def receive_alert(alert: AlertIn) -> AlertOut:
     run_id = str(alert.run_id)
+    settings = get_settings()
     # bind() attaches run_id to every subsequent log line in this request, so you can
     # grep one incident out of a busy log without threading the id through by hand.
     structlog.contextvars.bind_contextvars(run_id=run_id)
@@ -79,7 +90,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
         span.set_attribute("sentinel.severity", str(alert.severity))
 
         async with db.acquire() as conn:
-            # -- step 1: persist the alert -------------------------------------------
+            # -- step 1: persist the alert, or take over a stranded one ----------------
             row = await conn.fetchrow(
                 queries.INSERT_ALERT,
                 alert.run_id,
@@ -89,20 +100,33 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                 alert.summary,
                 json.dumps(alert.raw),
             )
-            # A null row means ON CONFLICT DO NOTHING fired: we have seen this run_id.
-            # Return what exists instead of paying for a second model call.
-            deduplicated = row is None
-            span.set_attribute("sentinel.deduplicated", deduplicated)
+            reclaimed = False
+            if row is None:
+                # ON CONFLICT DO NOTHING fired: this run_id has arrived before. That alone
+                # does not make it a duplicate. If it was never investigated -- the model
+                # failed and the caller is retrying, or the worker died -- try to claim it.
+                row = await conn.fetchrow(queries.CLAIM_ALERT, alert.run_id, settings.claim_lease_s)
+                reclaimed = row is not None
 
-            if deduplicated:
+            claimed = row is not None
+            deduplicated = not claimed
+            span.set_attribute("sentinel.deduplicated", deduplicated)
+            span.set_attribute("sentinel.reclaimed", reclaimed)
+
+            if not claimed:
+                # Finished, or another request is mid-call right now. Either way there is
+                # nothing for this delivery to do, and calling the model again would pay
+                # twice for one incident.
                 existing = await conn.fetchrow(queries.SELECT_ALERT_BY_RUN_ID, alert.run_id)
                 if existing is None:
                     raise HTTPException(status_code=500, detail="alert vanished mid-request")
-                log.info("alert.deduplicated")
+                log.info("alert.deduplicated", status=existing["status"])
                 created_at = existing["created_at"]
+                status = existing["status"]
             else:
                 created_at = row["created_at"]
-                log.info("alert.stored")
+                status = "investigated"
+                log.info("alert.reclaimed" if reclaimed else "alert.stored")
 
                 # -- step 2: ask a model ---------------------------------------------
                 try:
@@ -113,25 +137,35 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                         system=SYSTEM_PROMPT,
                         prompt_version=PROMPT_VERSION,
                     )
-                except TerminalError as exc:
-                    raise HTTPException(status_code=502, detail=str(exc)) from exc
-                except RetriableError as exc:
-                    # 503 + Retry-After is the honest status: try again later.
-                    raise HTTPException(
-                        status_code=503, detail=str(exc), headers={"Retry-After": "5"}
-                    ) from exc
+                except Exception as exc:
+                    # Whatever went wrong, give the claim back first. Otherwise the alert
+                    # sits 'investigating' until the lease runs out and the retry the
+                    # caller is about to make is turned away.
+                    await conn.execute(queries.RELEASE_ALERT, alert.run_id)
+                    if isinstance(exc, TerminalError):
+                        raise HTTPException(status_code=502, detail=str(exc)) from exc
+                    if isinstance(exc, RetriableError):
+                        # 503 + Retry-After is the honest status: try again later.
+                        raise HTTPException(
+                            status_code=503, detail=str(exc), headers={"Retry-After": "5"}
+                        ) from exc
+                    raise
 
-                # -- step 3: record the attempt and its cost -------------------------
-                await conn.fetchrow(
-                    queries.INSERT_INVESTIGATION,
-                    alert.run_id,
-                    result.model,
-                    result.text,
-                    result.prompt_tokens,
-                    result.completion_tokens,
-                    result.cost_microdollars,
-                    result.latency_ms,
-                )
+                # -- step 3: record the attempt and its cost, and mark the alert done ---
+                # One transaction: an investigation row without the status flip would let
+                # the next delivery pay for the same alert again.
+                async with conn.transaction():
+                    await conn.fetchrow(
+                        queries.INSERT_INVESTIGATION,
+                        alert.run_id,
+                        result.model,
+                        result.text,
+                        result.prompt_tokens,
+                        result.completion_tokens,
+                        result.cost_microdollars,
+                        result.latency_ms,
+                    )
+                    await conn.execute(queries.MARK_INVESTIGATED, alert.run_id)
 
             # -- step 4: read back what this incident has cost so far ----------------
             investigations = await conn.fetch(queries.SELECT_INVESTIGATIONS_BY_RUN_ID, alert.run_id)
@@ -147,6 +181,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
             summary=alert.summary,
             created_at=created_at,
             deduplicated=deduplicated,
+            status=status,
             investigations=[InvestigationOut(**dict(r)) for r in investigations],
             total_cost_microdollars=total,
         )

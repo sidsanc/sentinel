@@ -91,6 +91,27 @@ response, **not** the status code — a dead primary still returns `200`.
 
 Newest first. One entry per irreversible-ish change.
 
+### 2026-10-21 · `002_alert_status` — alerts gain `status` and `claimed_at`
+**Change:** `migrations/002_alert_status.sql`, with the API changes that read and write it.
+**Reversal:** code first, then schema. Revert the commit (the old handler does not know the
+columns exist, so it keeps working once they are gone), then apply the down-migration by hand:
+
+```bash
+docker compose exec -T postgres psql -U sentinel -d sentinel \
+  -f /dev/stdin < migrations/002_alert_status.down.sql
+```
+
+```sql
+delete from schema_migrations where version = '002_alert_status';
+```
+
+Doing it in the other order leaves a running handler that selects a column which no longer
+exists, and every request fails.
+**Risk:** low. Lossy only in that "which alerts were stranded by the old retry bug" is
+forgotten. No in-flight state to reconcile: an alert caught mid-claim simply reverts to the
+old behaviour of being treated as finished.
+**Re-check after:** `make up && make check-docker`.
+
 ### 2026-08-30 · `001_init` down-migration added
 **Change:** added `migrations/001_init.down.sql`.
 **Reversal:** see "Roll back a migration" above.

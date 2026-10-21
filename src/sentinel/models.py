@@ -69,6 +69,10 @@ class AlertOut(BaseModel):
     summary: str
     created_at: datetime
     deduplicated: bool = False
+    # received | investigating | investigated. A duplicate that arrives while another
+    # request is mid-call sees 'investigating' and an empty investigations list: the
+    # honest answer is "being handled", not "done".
+    status: str = "received"
     investigations: list[InvestigationOut] = Field(default_factory=list)
     total_cost_microdollars: int = 0
 

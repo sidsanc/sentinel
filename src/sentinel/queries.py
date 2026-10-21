@@ -10,17 +10,50 @@ Each constant says what it guarantees, because that is the part you forget.
 # Inserts the alert, or does nothing if this run_id already arrived.
 # ON CONFLICT is what makes alert delivery idempotent: the same alert delivered three
 # times by a flaky webhook produces one incident, not three.
+#
+# A row that is inserted here is born 'investigating': the request that created it owns
+# the claim and goes straight on to call the model.
 INSERT_ALERT = """
-insert into alerts (run_id, source, service, severity, summary, raw)
-values ($1, $2, $3, $4, $5, $6)
+insert into alerts (run_id, source, service, severity, summary, raw, status, claimed_at)
+values ($1, $2, $3, $4, $5, $6, 'investigating', now())
 on conflict (run_id) do nothing
 returning id, created_at
 """
 
 # Used when INSERT_ALERT conflicted, to fetch the row that already existed.
 SELECT_ALERT_BY_RUN_ID = """
-select id, created_at, run_id, source, service, severity, summary
+select id, created_at, run_id, source, service, severity, summary, status
 from alerts
+where run_id = $1
+"""
+
+# Take over an alert that arrived earlier but was never investigated -- because the model
+# call failed and the caller is retrying, or because the worker holding it died.
+#
+# This single UPDATE is the mutual exclusion: Postgres serialises concurrent updates to one
+# row, so of two simultaneous deliveries exactly one gets a row back and the other gets
+# none. An 'investigating' row is only claimable once its lease ($2 seconds) has run out.
+CLAIM_ALERT = """
+update alerts
+set status = 'investigating', claimed_at = now()
+where run_id = $1
+  and (
+        status = 'received'
+     or (status = 'investigating' and claimed_at < now() - make_interval(secs => $2))
+  )
+returning id, created_at
+"""
+
+# The model failed: hand the alert back so the retry the caller was told to make can work.
+RELEASE_ALERT = """
+update alerts
+set status = 'received', claimed_at = null
+where run_id = $1 and status = 'investigating'
+"""
+
+MARK_INVESTIGATED = """
+update alerts
+set status = 'investigated'
 where run_id = $1
 """
 
