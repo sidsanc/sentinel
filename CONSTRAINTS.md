@@ -44,10 +44,11 @@ of these, stop and ask; do not decide unilaterally.
 - **Always name yourself.** Every `DECISIONS.md` entry records which agent or person
   decided, and whether it was verified or only written.
 - **Always update `HANDOVER.md` at the end of a session.** Five lines is enough.
-- **Always follow `agentic-program/docs/01-conventions.md`** — Python 3.12, `uv`, `ruff`,
-  `mypy --strict`, `asyncpg` with hand-written SQL in `queries.py`, no ORM, numbered `.sql`
-  migrations, `pydantic-settings` from env only. Deviating requires an `OPEN_QUESTIONS.md`
-  note explaining why.
+- **Always follow [`docs/inherited/01-conventions.md`](docs/inherited/01-conventions.md)**
+  — Python 3.12, `uv`, `ruff`, `mypy --strict`, `asyncpg` with hand-written SQL in
+  `queries.py`, no ORM, numbered `.sql` migrations, `pydantic-settings` from env only.
+  Deviating requires an `OPEN_QUESTIONS.md` note explaining why. The five definition-of-done
+  gates live in [`docs/inherited/02-definition-of-done.md`](docs/inherited/02-definition-of-done.md).
 - **Always distinguish retriable from terminal errors.** The split is load-bearing from M6
   onward, where durable execution must decide what is worth replaying.
 - **Always report a failing gate plainly.** A project reported 80% done with the gaps named
