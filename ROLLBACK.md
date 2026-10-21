@@ -91,7 +91,23 @@ response, **not** the status code — a dead primary still returns `200`.
 
 Newest first. One entry per irreversible-ish change.
 
-### 2026-10-21 · test suite moves to a `sentinel_test` database
+### 2026-10-21 · Dockerfile split into dev/runtime, non-root, lockfile enforced, ports on loopback
+**Change:** `Dockerfile` (stages `base`, `dev`, `runtime`; `COPY uv.lock`; `uv sync --locked`;
+user 10001), `docker-compose.yml` (`target: dev`; ports bound to 127.0.0.1).
+**Reversal:** `git revert` the commit, then `docker compose up -d --build`.
+**What can go wrong, and how it shows:**
+- **A stale lock now fails the build.** After editing dependencies in `pyproject.toml` you
+  must run `uv lock` and commit `uv.lock`, or `docker compose build` stops with "lockfile needs
+  to be updated". That is the intended behaviour; do not "fix" it by dropping `--locked`.
+- **Reaching a service from another machine no longer works.** Ports are loopback only. If you
+  genuinely need it (a phone, a second laptop), change the binding deliberately, and
+  remember the API is unauthenticated and spends the provider quota.
+- **File ownership.** The container user is uid 10001. A bind-mounted directory that the
+  container must write to needs to be writable by it; on Docker Desktop this has not been a
+  problem, on a Linux host it may be.
+**Re-check after:** `docker compose up -d --build && make check-docker`.
+
+### 2026-10-21 · test suite moves to a ``sentinel_test`` database
 **Change:** `make test-docker` targets `.../sentinel_test` (created on demand by the suite);
 the suite refuses to run against any database not named `test` or ending `_test`.
 **Reversal:** `git revert` the commit. To remove the database:

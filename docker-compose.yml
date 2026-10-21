@@ -8,7 +8,9 @@ services:
       POSTGRES_PASSWORD: sentinel
       POSTGRES_DB: sentinel
     ports:
-      - "5432:5432"
+      # Loopback only. The default "5432:5432" publishes on every interface, so anything on the
+      # same network could reach Postgres -- with the password "sentinel" from this very file.
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -25,11 +27,13 @@ services:
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
     ports:
-      - "16686:16686"   # the trace UI you open in a browser
-      - "4317:4317"     # OTLP/gRPC — where the app sends spans
+      - "127.0.0.1:16686:16686"   # the trace UI you open in a browser
+      - "127.0.0.1:4317:4317"     # OTLP/gRPC — where the app sends spans
 
   app:
-    build: .
+    build:
+      context: .
+      target: dev   # dev dependencies and tests. The Dockerfile's LAST stage is "runtime".
     depends_on:
       postgres:
         condition: service_healthy
@@ -49,7 +53,9 @@ services:
       - path: .env
         required: false
     ports:
-      - "8000:8000"
+      # Loopback only. This endpoint is unauthenticated and spends the provider quota on every
+      # request, so it must not be reachable from the network until M9 adds authentication.
+      - "127.0.0.1:8000:8000"
     volumes:
       # Source is mounted so --reload picks up edits without a rebuild.
       - ./src:/app/src

@@ -22,6 +22,43 @@ Format:
 
 ---
 
+## D-017 — The image is built from the lockfile, runs as non-root, and binds to loopback
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** each claim checked against the running system, not the file. Ports:
+`docker compose ps` shows `127.0.0.1:…`, `/health` returns 200 on loopback and the machine's
+LAN address (192.168.86.132) now refuses both :8000 and :5432. User: uid 10001 in both
+images. Runtime image: `pytest`, `mypy`, `ruff`, `testcontainers` all absent, no `tests/`
+directory, `sentinel.api` imports. Lock: adding a dependency absent from `uv.lock` makes
+the build fail with "The lockfile at `uv.lock` needs to be updated, but `--locked` was
+provided". Whole gate under the non-root user: `make check-docker` passes (lint, strict
+typecheck, preflight, 53 tests).
+**Status:** active — corrects D-007-era claim, see below
+
+**I got this wrong in August and the record should say so.** When I committed `uv.lock` on
+2026-08-29 my commit message said it made Docker builds reproducible. It did not: the
+Dockerfile never copied it, so the lock was inert and every build re-resolved from
+`pyproject.toml`'s ranges. Installed versions happened to equal the locked ones when checked
+today, but only because both were produced close together in time; the lock was not an input.
+I asserted a property without checking it, which is CONSTRAINTS #1.
+
+Changes:
+- **Lockfile is an input.** `COPY uv.lock`, and `uv sync --locked`, so a stale lock fails the
+  build instead of silently re-resolving.
+- **Two images from one Dockerfile.** `dev` (what compose runs: dev dependencies and tests)
+  and `runtime` (no dev dependencies, no tests). `runtime` is the last stage, so a plain
+  `docker build .` yields the one that cannot be mistaken for a development image.
+- **Non-root.** uid 10001. Nothing here needs root, and a process that can be talked into
+  running code should not hold it.
+- **Loopback only.** Postgres (default password `sentinel`), Jaeger and the API were published
+  on every interface. The API is unauthenticated and spends the provider quota per request.
+  Authentication is M9; until then it must not be reachable from the network.
+
+**Not done:** the runtime image has been built and inspected but not run as a deployment;
+there is no CI building it yet (M8). Pinning the base image by digest is also left for M8.
+
+---
+
 ## D-016 — The test suite may only run against a database named for testing
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21
