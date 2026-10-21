@@ -70,9 +70,12 @@ test:
 # database the running app uses. Use this when the host
 # cannot load native extension DLLs (Windows Application Control blocks tiktoken, which
 # LiteLLM imports on load). Needs `make up` first.
+#
+# The first line starts Postgres: without it the --no-deps run below finds none and every
+# test fails at fixture setup, which reads as six broken tests rather than "the stack is down".
+# (These are Makefile comments, not recipe lines. A recipe line "@# ..." is run as a command,
+# which fails outright where make has no shell -- Windows -- and "worked" only where it does.)
 test-docker:
-	@# Without this the --no-deps run below finds no Postgres and every test fails at
-	@# fixture setup, which reads as six broken tests rather than "the stack is down".
 	docker compose up -d --wait postgres
 	docker compose run --rm --no-deps \
 		-e SENTINEL_TEST_DATABASE_URL=postgresql://sentinel:sentinel@postgres:5432/sentinel_test \
