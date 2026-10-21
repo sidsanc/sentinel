@@ -91,6 +91,28 @@ response, **not** the status code — a dead primary still returns `200`.
 
 Newest first. One entry per irreversible-ish change.
 
+### 2026-10-21 · `003_honest_cost_and_attempts` — nullable cost, failed-attempt rows
+**Change:** `investigations.cost_microdollars` becomes nullable; adds `cost_source`,
+`outcome`, `error`, `finish_reason`; a check that a failed row carries no cost.
+**Reversal:** code first, then schema, as for 002. Revert the commit, then:
+
+```bash
+docker compose exec -T postgres psql -U sentinel -d sentinel \
+  -f /dev/stdin < migrations/003_honest_cost_and_attempts.down.sql
+```
+
+```sql
+delete from schema_migrations where version = '003_honest_cost_and_attempts';
+```
+
+**This reversal is lossy and the loss matters.** It deletes every `failed` row, because the
+old schema cannot represent a failure, and it rewrites every unknown cost to 0, which is
+exactly the unknown-equals-free conflation this migration removed. After reverting, cost
+totals undercount again and nothing says so. Do not revert this to "fix" a problem without
+first deciding that you are willing to trust those totals.
+**Risk:** low today (only locally generated data); rises once M3 stores real incident cost.
+**Re-check after:** `make up && make check-docker`, then one live `make smoke`.
+
 ### 2026-10-21 · alert identity derived from `fingerprint` + `starts_at`
 **Change:** `POST /alerts` accepts two optional fields, `fingerprint` and `starts_at`; when
 both are present and no `run_id` is given, `run_id` is a uuid5 of (source, fingerprint,

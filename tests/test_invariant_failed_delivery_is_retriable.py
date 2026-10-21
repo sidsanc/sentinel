@@ -81,20 +81,24 @@ async def test_retry_after_model_failure_reaches_the_model(
 
     assert retry.status_code == 200
     payload = retry.json()
-    assert len(payload["investigations"]) == 1, (
-        "the retry returned 200 but no investigation: the alert was stored and then "
-        "treated as already handled, so the model was never asked"
+    succeeded = [i for i in payload["investigations"] if i["outcome"] == "ok"]
+    assert len(succeeded) == 1, (
+        "the retry returned 200 but no successful investigation: the alert was stored and "
+        "then treated as already handled, so the model was never asked"
     )
+    # The failed first attempt is part of the ledger too: it happened, and it is not erased
+    # by the retry that followed.
+    assert [i["outcome"] for i in payload["investigations"]] == ["failed", "ok"]
     assert switchable_llm.calls == 2, "the retry never reached the model"
     assert payload["deduplicated"] is False, "this delivery did new work; it is not a duplicate"
 
     async with pool.acquire() as conn:
         alerts = await conn.fetchval("select count(*) from alerts where run_id = $1", run_id)
-        investigations = await conn.fetchval(
-            "select count(*) from investigations where run_id = $1", run_id
+        ok = await conn.fetchval(
+            "select count(*) from investigations where run_id = $1 and outcome = 'ok'", run_id
         )
     assert alerts == 1, "a retry must not create a second alert"
-    assert investigations == 1
+    assert ok == 1
 
 
 async def test_concurrent_duplicate_delivery_calls_the_model_once(

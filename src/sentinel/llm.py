@@ -74,19 +74,56 @@ def _to_microdollars(usd: float | None) -> int:
     return int(round(usd * 1_000_000))
 
 
-def _extract_cost(response: Any) -> int:
-    """Ask LiteLLM what the call cost.
+# Providers whose models run on this machine. Free is a fact for these, not a gap in the
+# data, so it is recorded as 0 with source "local" instead of being looked up.
+_LOCAL_PROVIDERS = frozenset({"ollama", "ollama_chat"})
 
-    Two sources, because LiteLLM populates them inconsistently across providers, and a
-    local Ollama model legitimately costs nothing.
+
+def _provider_of(model: str) -> str:
+    """`groq/openai/gpt-oss-120b` -> "groq". A bare name has no provider: ""."""
+    return model.partition("/")[0] if "/" in model else ""
+
+
+def _answering_provider(response: Any, requested: str) -> str:
+    """Which provider actually produced this response.
+
+    Recorded from real calls (tests/recorded.py), because the signals disagree by path:
+
+      * Groq, the primary: `custom_llm_provider` is None, `model` has its prefix stripped,
+        and `litellm_model_name` is the model that was requested -- which did answer.
+      * Ollama, the fallback: `custom_llm_provider` is "ollama", `model` keeps its prefix,
+        and `litellm_model_name` is STILL the requested primary -- which did not.
+
+    So `custom_llm_provider` wins when present, and the requested name is only trusted
+    when it is absent.
     """
     hidden = getattr(response, "_hidden_params", None) or {}
+    named = hidden.get("custom_llm_provider") if isinstance(hidden, dict) else None
+    if named:
+        return str(named)
+    requested_name = hidden.get("litellm_model_name") if isinstance(hidden, dict) else None
+    return _provider_of(str(requested_name or requested))
+
+
+def _extract_cost(response: Any, provider: str) -> tuple[int | None, str]:
+    """What the call cost, and where that number came from: (microdollars, source).
+
+    `None` means we could not tell. It is deliberately not 0: this used to return 0 on any
+    failure, which made "unknown" and "free" the same number, so a model with no price entry
+    looked free and every budget summed from the column undercounted.
+    """
+    if provider in _LOCAL_PROVIDERS:
+        return 0, "local"
+    hidden = getattr(response, "_hidden_params", None) or {}
     if isinstance(hidden, dict) and hidden.get("response_cost") is not None:
-        return _to_microdollars(float(hidden["response_cost"]))
+        return _to_microdollars(float(hidden["response_cost"])), "litellm"
     try:
-        return _to_microdollars(litellm.completion_cost(completion_response=response))
+        cost = litellm.completion_cost(completion_response=response)
     except Exception:  # noqa: BLE001 - cost is best-effort; a miss must not fail the run
-        return 0
+        return None, "unknown"
+    if cost is None:
+        return None, "unknown"
+    return _to_microdollars(float(cost)), "litellm"
 
 
 async def complete(
@@ -155,28 +192,66 @@ async def complete(
 
         latency_ms = int((time.perf_counter() - started) * 1000)
 
+        choice = response.choices[0]
+        text = (choice.message.content or "").strip()
+        finish_reason = getattr(choice, "finish_reason", None)
+
+        # An empty answer is not a hypothesis. Reasoning models spend completion tokens
+        # thinking before they answer (36 of 46 in a recorded call), so a small max_tokens
+        # can leave nothing to say; storing that as a success would put a blank in the
+        # ledger that looks like a result.
+        if not text:
+            span.set_attribute("sentinel.finish_reason", str(finish_reason))
+            if finish_reason == "length":
+                # Retrying with the same budget gives the same empty answer.
+                log.error("llm.empty.length", max_tokens=settings.max_tokens)
+                raise TerminalError(
+                    "The model used its whole max_tokens budget before answering "
+                    f"(finish_reason=length, max_tokens={settings.max_tokens}). "
+                    "Raise SENTINEL_MAX_TOKENS; retrying with the same budget cannot help."
+                )
+            log.warning("llm.empty", finish_reason=finish_reason)
+            raise RetriableError(
+                f"Model returned an empty completion (finish_reason={finish_reason})"
+            )
+
         usage = getattr(response, "usage", None)
+        provider = _answering_provider(response, settings.primary_model)
+        cost_microdollars, cost_source = _extract_cost(response, provider)
         result = LlmResult(
             # The model that actually answered, which is not always the one requested --
             # that is the whole point of the fallback.
             model=getattr(response, "model", settings.primary_model),
-            text=(response.choices[0].message.content or "").strip(),
+            text=text,
             prompt_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             completion_tokens=getattr(usage, "completion_tokens", 0) or 0,
-            cost_microdollars=_extract_cost(response),
+            cost_microdollars=cost_microdollars,
+            cost_source=cost_source,
             latency_ms=latency_ms,
+            finish_reason=finish_reason,
         )
 
         span.set_attribute("gen_ai.response.model", result.model)
         span.set_attribute("gen_ai.usage.input_tokens", result.prompt_tokens)
         span.set_attribute("gen_ai.usage.output_tokens", result.completion_tokens)
-        span.set_attribute("sentinel.cost_microdollars", result.cost_microdollars)
+        # Unknown is not 0, so an unknown cost sets no value rather than a false one.
+        if result.cost_microdollars is not None:
+            span.set_attribute("sentinel.cost_microdollars", result.cost_microdollars)
+        span.set_attribute("sentinel.cost_source", result.cost_source)
         span.set_attribute("sentinel.latency_ms", result.latency_ms)
+        if result.finish_reason:
+            span.set_attribute("sentinel.finish_reason", result.finish_reason)
+
+        if result.finish_reason == "length":
+            log.warning("llm.truncated", max_tokens=settings.max_tokens)
+        if result.cost_source == "unknown":
+            log.warning("llm.cost.unknown", model=result.model)
 
         log.info(
             "llm.complete",
             model=result.model,
             cost_microdollars=result.cost_microdollars,
+            cost_source=result.cost_source,
             latency_ms=result.latency_ms,
         )
         return result

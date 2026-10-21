@@ -22,6 +22,41 @@ Format:
 
 ---
 
+## D-013 — Cost can be unknown, failures are ledger rows, empty answers are errors
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** 8 tests failed first for the stated reasons (one was literally `assert 0 is
+None`: an unpriceable model recorded as free). Six independent break-verifications each
+failed exactly the tests naming that behaviour. One live request on the real stack:
+`openai/gpt-oss-120b`, 141 µ$, `cost_source=litellm`, `finish_reason=stop`, one row, repeat
+delivery deduplicated.
+**Status:** active
+
+Three quiet failures corrupted the ledger that "cost per incident" and M9's budget ceiling
+will be computed from:
+
+1. `_extract_cost` returned 0 on any error, so *unknown* and *free* were one number. Now
+   `None` plus a `cost_source` (`litellm`, `local`, `unknown`). A local model is free by fact
+   and recorded as such; the run total reports `unknown_cost_calls` so a floor is never
+   presented as the answer.
+2. A failed model call left no row, though `queries.py` said it must. It now does.
+3. An empty completion was stored as a hypothesis. Reasoning models spend completion tokens
+   thinking (36 of 46 in a recorded call), so a small `max_tokens` can leave nothing to say.
+   Empty with `finish_reason=length` is terminal (retrying the same budget cannot help);
+   empty otherwise is retriable; truncated-but-non-empty is kept and flagged.
+
+**Found by checking the API, not assuming (CONSTRAINTS #2):** the answering provider cannot
+be read one way. Groq's response has `custom_llm_provider=None` and a prefix-stripped
+`model`; the Ollama fallback keeps its prefix, sets the provider, and still reports the dead
+primary in `litellm_model_name`. Both shapes are recorded in `tests/recorded.py` so the tests
+run against what LiteLLM really returns rather than a remembered guess. This is the same
+class of error as D-005, and it is why those fixtures exist.
+
+**Recorded unfinished:** `fallback_used` is not yet an explicit signal; that is the next
+change, and it builds on the provider resolution added here.
+
+---
+
 ## D-012 — No database connection is held across a model call
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21

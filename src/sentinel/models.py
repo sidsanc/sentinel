@@ -92,8 +92,14 @@ class LlmResult(BaseModel):
     text: str
     prompt_tokens: int
     completion_tokens: int
-    cost_microdollars: int
+    # None means the cost could not be determined. It is not 0: free and unknown are
+    # different facts, and a budget summed over a column that conflates them undercounts.
+    cost_microdollars: int | None
+    # litellm: LiteLLM's price table. local: a model on this machine, free by fact.
+    # unknown: we could not tell.
+    cost_source: str = "litellm"
     latency_ms: int
+    finish_reason: str | None = None
 
 
 class InvestigationOut(BaseModel):
@@ -103,8 +109,12 @@ class InvestigationOut(BaseModel):
     hypothesis: str
     prompt_tokens: int
     completion_tokens: int
-    cost_microdollars: int
+    cost_microdollars: int | None
     latency_ms: int
+    cost_source: str = "litellm"
+    outcome: str = "ok"  # ok | failed. A failed attempt is a row, not an absence.
+    error: str | None = None
+    finish_reason: str | None = None
 
 
 class AlertOut(BaseModel):
@@ -120,6 +130,8 @@ class AlertOut(BaseModel):
     status: str = "received"
     investigations: list[InvestigationOut] = Field(default_factory=list)
     total_cost_microdollars: int = 0
+    # How many calls the total could not account for. When nonzero, the total is a floor.
+    unknown_cost_calls: int = 0
 
     @property
     def total_cost_usd(self) -> float:

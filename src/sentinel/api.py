@@ -25,6 +25,7 @@ incident workflow (M6) cannot. The response contract will change to "accepted" t
 """
 
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -80,6 +81,7 @@ async def health() -> dict[str, str]:
 @app.post("/alerts", response_model=AlertOut)
 async def receive_alert(alert: AlertIn) -> AlertOut:
     run_id = str(alert.run_id)
+    settings = get_settings()
     # bind() attaches run_id to every subsequent log line in this request, so you can
     # grep one incident out of a busy log without threading the id through by hand.
     structlog.contextvars.bind_contextvars(run_id=run_id)
@@ -110,6 +112,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
             log.info("alert.reclaimed" if claim.reclaimed else "alert.stored")
 
             # -- phase 2: ask a model (no connection held) -----------------------------
+            call_started = time.perf_counter()
             try:
                 result = await complete(
                     f"Alert from {alert.source} on service '{alert.service}' "
@@ -119,10 +122,26 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                     prompt_version=PROMPT_VERSION,
                 )
             except Exception as exc:
-                # Whatever went wrong, give the claim back first. Otherwise the alert sits
-                # 'investigating' until the lease runs out and the retry the caller is about
-                # to make is turned away.
-                async with db.acquire() as conn:
+                # Whatever went wrong, write the attempt down and give the claim back.
+                # The record: a failed call is part of the ledger, not an absence from it.
+                # The release: otherwise the alert sits 'investigating' until the lease runs
+                # out and the retry the caller is about to make is turned away. One
+                # transaction, so a crash cannot leave the row recorded but still held.
+                async with db.acquire() as conn, conn.transaction():
+                    await conn.fetchrow(
+                        queries.INSERT_INVESTIGATION,
+                        alert.run_id,
+                        settings.primary_model,
+                        "",  # no answer
+                        0,
+                        0,
+                        None,  # a failed call's cost is unknown, not zero
+                        int((time.perf_counter() - call_started) * 1000),
+                        "unknown",
+                        "failed",
+                        str(exc)[:1000],
+                        None,
+                    )
                     await conn.execute(queries.RELEASE_ALERT, alert.run_id)
                 if isinstance(exc, TerminalError):
                     raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -146,6 +165,10 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
                     result.completion_tokens,
                     result.cost_microdollars,
                     result.latency_ms,
+                    result.cost_source,
+                    "ok",
+                    None,
+                    result.finish_reason,
                 )
                 await conn.execute(queries.MARK_INVESTIGATED, alert.run_id)
             claim.status = "investigated"
@@ -156,7 +179,9 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
             cost_row = await conn.fetchrow(queries.SELECT_RUN_COST, alert.run_id)
 
         total = int(cost_row["total_microdollars"]) if cost_row else 0
+        unknown = int(cost_row["unknown_cost_calls"]) if cost_row else 0
         span.set_attribute("sentinel.total_cost_microdollars", total)
+        span.set_attribute("sentinel.unknown_cost_calls", unknown)
 
         return AlertOut(
             run_id=alert.run_id,
@@ -168,6 +193,7 @@ async def receive_alert(alert: AlertIn) -> AlertOut:
             status=claim.status,
             investigations=[InvestigationOut(**dict(r)) for r in investigations],
             total_cost_microdollars=total,
+            unknown_cost_calls=unknown,
         )
 
 

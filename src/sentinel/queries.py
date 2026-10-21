@@ -57,32 +57,38 @@ set status = 'investigated'
 where run_id = $1
 """
 
-# One investigation attempt. Always written, including when the model call failed --
-# a failed attempt that cost money must still appear in the ledger.
+# One investigation attempt, successful or not. A failed attempt gets a row too (outcome
+# 'failed', with the error): the ledger must show it happened, and a gap would read as
+# "nothing was tried". cost_microdollars is NULL when the cost is unknown -- never 0 as a
+# stand-in, because free and unknown are different facts (see cost_source).
 INSERT_INVESTIGATION = """
 insert into investigations (
     run_id, model, hypothesis,
-    prompt_tokens, completion_tokens, cost_microdollars, latency_ms
+    prompt_tokens, completion_tokens, cost_microdollars, latency_ms,
+    cost_source, outcome, error, finish_reason
 )
-values ($1, $2, $3, $4, $5, $6, $7)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 returning id, created_at
 """
 
 SELECT_INVESTIGATIONS_BY_RUN_ID = """
 select id, created_at, model, hypothesis,
-       prompt_tokens, completion_tokens, cost_microdollars, latency_ms
+       prompt_tokens, completion_tokens, cost_microdollars, latency_ms,
+       cost_source, outcome, error, finish_reason
 from investigations
 where run_id = $1
-order by created_at asc
+order by created_at asc, id asc
 """
 
-# The M0 gate: total spend for one incident, in microdollars.
+# The M0 gate: total spend for one incident, in microdollars -- plus how many calls the
+# total could not account for. A sum that silently skips unknowns presents a floor as if it
+# were the answer; the count lets a reader see how much of the total is missing.
 SELECT_RUN_COST = """
-select coalesce(sum(cost_microdollars), 0) as total_microdollars
+select coalesce(sum(cost_microdollars), 0) as total_microdollars,
+       count(*) filter (where cost_microdollars is null) as unknown_cost_calls
 from investigations
 where run_id = $1
 """
-
 RECORD_MIGRATION = """
 insert into schema_migrations (version) values ($1)
 on conflict (version) do nothing
