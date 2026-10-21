@@ -249,3 +249,134 @@ still absent.
 M1 — the ruler. Two decisions block it, both in `OPEN_QUESTIONS.md`: the RCAEval subset
 (leaning: the OTel-Demo-derived one) and **the SLO thresholds for the recovery oracle**,
 which are the most consequential numbers in v2 because they define the primary score.
+
+
+---
+
+## 2026-10-21 — M0 reopened: an audit found defects the tests could not see
+
+M0 was recorded as done on 2026-08-30 and again on 2026-10-15. Reading the code against
+the plan found that it was done in the sense its tests could see, and not in the sense a
+caller would. Eleven commits fixed what could be fixed. This entry leads with what broke, as
+the log always does, and then says plainly what is still open.
+
+### What broke
+
+Each was **reproduced before it was fixed**, with a failing test, and the test was then
+**break-verified** (the invariant removed, the named test watched to fail, the code
+restored).
+
+**1. A retry after a model failure was silently discarded.** On a model failure the API
+answered `503 + Retry-After` — a promise that trying again is worthwhile — and the retry then
+found the alert row, read `ON CONFLICT DO NOTHING` as "already handled", and returned `200
+deduplicated` with no investigation. The model was never asked. Log: `alert.stored` then
+`alert.deduplicated`. The existing invariant test asserted only that the alert *survived*, so
+the contract was broken while the suite was green. Fixed with a three-state alert
+(`received → investigating → investigated`) and a lease (D-010).
+
+**2. Idempotency only worked for senders that invent a UUID.** Real sources (Alertmanager)
+send a `fingerprint` and `startsAt`, not our `run_id`, so every redelivery got a fresh
+`uuid4` and opened a duplicate incident. The test passed because it supplied the one thing a
+real sender never does. Identity is now `(source, fingerprint, starts_at)` (D-011).
+
+**3. The database pool was the concurrency limit, not the model.** The handler held a
+connection across the model call. With a pool of 10 and 25 concurrent alerts, the peak inside
+the model call was **exactly 10**. Fixed by three short database phases around one call that
+holds none (D-012).
+
+**4. "Unknown cost" and "free" were the same number.** `_extract_cost` returned `0` on any
+error. The reproducing test failed with `assert 0 is None`. Also: a failed call left no row
+though `queries.py` said it must, and an empty completion was stored as a hypothesis
+(reasoning models spend completion tokens thinking — 36 of 46 in a recorded call) (D-013).
+
+**5. "Check the `model` field" never worked as a dead-primary check.** The Groq primary answers
+`openai/gpt-oss-120b` to a request for `groq/openai/gpt-oss-120b`, so a healthy primary
+differs from its own request by a prefix on every call. And the two answering paths report
+the provider *differently* (found by calling the API, not assuming): Groq gives
+`custom_llm_provider=None`, the Ollama fallback gives `"ollama"` and still names the dead
+primary in `litellm_model_name`. `fallback_used` is now an explicit signal (D-014).
+
+**6. Running the tests destroyed development data.** `make test-docker` pointed the suite at
+the app's own database, and the `pool` fixture truncates. 25 fake-model rows were found in
+`make fallback-rate`. The suite now refuses any database not named `test` or `*_test` (D-016).
+
+**7. `make test-docker` did not work on this host at all.** Two recipe lines of the form
+`@# comment` are run as commands where make has no shell (Windows). It died with
+`CreateProcess ... failed` before running a test. Present since `554a4d2`, which recorded it as
+verified; the suite had only ever been run by calling pytest in the container directly. Fixed
+(`d5d7f77`).
+
+**8. `uv.lock` never governed the build — and I said it did.** I committed it on 2026-08-29
+with a message claiming reproducible builds. The Dockerfile never copied it. (D-017.)
+
+**9. A break-verification found a gap in my own tests.** Removing the provider signal from
+`_fallback_used` left all 30 tests green. That meant the signal was untested, not unneeded; a
+test for the one case only it can detect was added and the break then failed it. Worth keeping
+in mind: a surviving break is a finding about the *test*.
+
+Also: three smaller hazards fixed in D-017 (non-root, loopback ports, no dev tools in the
+shipped image), and a preflight `--strict` mode (D-015).
+
+### Superseding earlier entries
+
+CONSTRAINTS #14 forbids editing history, so these are corrections by addition:
+
+- **2026-10-15, "Proven by removing `.env` and running preflight: FAIL … NOT listed"** — cannot
+  be what a keyless run produces. With no API key preflight returns SKIP and exits 0; a test now
+  pins that, and it was reproduced for real (`GROQ_API_KEY=` → `SKIP`, exit 0). The `FAIL`
+  output must have come from a run where a key was present or from different code; I have not
+  established which, and the entry gives no way to tell. The
+  *finding* in that entry (a default that is always overridden is never exercised) stands; the
+  *evidence* given for it does not.
+- **2026-08-30 and 2026-10-15, "7 tests" / "all five gates pass"** — true of the tests that
+  existed. Items 1–4 above were not covered by any of them. See the status table below.
+- **README / CLAUDE.md, "check the `model` field"** — see item 5. It is replaced by
+  `sentinel.fallback_used` and `make fallback-rate`.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| `make check-docker` (lint, `mypy --strict`, preflight, tests) | **passes**, as documented |
+| Tests | **7 → 53**, 0 skipped, run in a database that is not the dev one |
+| Down-migrations | all four **executed** and shown to restore the schema exactly |
+| Live request, real stack | `openai/gpt-oss-120b`, 141 µ$, `cost_source=litellm`, `finish_reason=stop`; repeat delivery deduplicated |
+| Image | non-root (uid 10001); runtime image has no pytest/mypy/ruff/tests; stale lock fails the build |
+
+### Status against the Definition of Done
+
+| Gate | State |
+|---|---|
+| 1 — It runs | **Pass.** `make up`, `make check-docker`, `make test-docker` all verified this session. `make test-docker` was previously broken on this host. |
+| 2 — It is correct | **Pass, with a changed meaning.** 53 tests, 0 skips; every SPEC invariant now has a test, each break-verified. Previously invariants 4 and 5 had none. |
+| 3 — It is measured | **Pass for M0.** Cost cross-checked live; unknown cost now distinguished from free. |
+| 4 — Someone else can use it | **Not yet.** README, EXPLAIN-M0 and several docs still describe the old behaviour. Docs phase pending. |
+| 5 — It is recorded | **Not yet.** Milestone numbers in ROLLBACK/DECISIONS/OPEN_QUESTIONS are stale after the v2 renumber. Docs phase pending. |
+
+**M0 is reopened until gates 4 and 5 pass.** The code is in better shape than the docs.
+
+### Not fixed, and why (read before starting M1)
+
+- **The route is still synchronous.** It answers with the hypothesis, which cannot survive M6
+  (a durable incident may wait hours for approval). The response contract will change to
+  "accepted". The `api.py` docstring now says so.
+- **"Alert" and "incident" are one id.** Several alerts usually fire for one incident.
+  Revisit at M3 (D-011).
+- **Alertmanager's grouped webhook body is not accepted.** That is an adapter; its real shape
+  must be confirmed against a live Alertmanager first (CONSTRAINTS #2). Belongs with M1.
+- **`SPEC.md` needs one added line** — *model failure then retry → the retry is investigated,
+  not deduplicated*. It is "never edited by a coding agent", so it is untouched. **A human must
+  add it.**
+- **No alert on the fallback rate.** The signal exists and `make fallback-rate` reads it; a
+  person has to look. Alerting belongs with M9.
+- **One test fixture is synthetic**, not recorded (a dated model name from a cross-provider
+  fallback; no OpenAI key was available). `tests/recorded.py` labels it.
+- **Actual hours were not tracked,** so the plan's effort estimates still have no feedback.
+  Start recording them at M1.
+- **22 commits are unpushed.** Origin is still at the August history.
+
+### Commits
+
+`14153c9` retry · `24ce7aa` identity · `30c61fd` pool · `d44b7fa` cost · `884b0c9` fallback ·
+`83314e7` strict preflight · `a95586a` test-database guard · `bdccb6d` invariants 4–5 ·
+`1468bba` migration round-trips · `d5d7f77` make test-docker · `32a9a3e` image hygiene.
