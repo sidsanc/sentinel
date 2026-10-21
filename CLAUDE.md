@@ -59,6 +59,10 @@ unaffected; `make check` is for Linux and CI.
 8. **One logical change per commit.** Don't start a milestone before the current one's gate
    is met. **Milestone work goes through a PR** (D-021), not a direct push to `main`. A
    milestone may be several PRs. Doc-only nits may still land on `main`.
+11. **Every milestone PR gets an explainer pass** before you are asked to merge. Launch
+    an explore agent whose only job is to walk the diff: why it exists, how it changes
+    the design, the architecture, and the code path. Put that walkthrough in the PR body.
+    That agent does not write the feature.
 9. **Update `HANDOVER.md` at the end of the session.** Five lines is enough.
 10. **Report a failing gate plainly.** 80% done with the gaps named beats "complete" that
     isn't.

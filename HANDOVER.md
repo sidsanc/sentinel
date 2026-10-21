@@ -48,6 +48,8 @@ make smoke               # one alert end to end
 live config, Chaos Mesh for infra classes, SLO oracle, no-op/baseline arms, `ground_truth`
 role, leakage scanner, RCAEval manifest then adapter skeleton. Hours in `docs/HOURS.md`.
 **From M1, major work goes through PRs** (D-021), not a direct push to `main`.
+Each of those PRs gets an explainer pass (why / design / architecture / code) in the
+PR body before you are asked to merge.
 
 ## Needs a human
 

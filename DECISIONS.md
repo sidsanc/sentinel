@@ -33,6 +33,10 @@ milestone may be one PR or several; each PR is still one logical change. Small
 documentation-only updates (handover, a decision entry, a README status line) may still
 land on `main`.
 
+Each of those PRs gets an **explainer pass**: an explore agent that does not write the
+feature, and whose only job is to walk why / design / architecture / code so a human
+can review without reverse-engineering the diff. The walkthrough goes in the PR body.
+
 M0's history is already on `main` (pushed at the user's request before this rule). It is
 not rewritten.
 
