@@ -1,8 +1,12 @@
-"""All configuration, in one place, from environment variables only.
+"""Application settings, from environment variables, in one place.
 
-Nothing in this codebase reads os.environ directly and nothing hardcodes a model name.
-That rule exists so that in M8, when you start routing cheap models to triage and
-expensive ones to synthesis, you change config and not business logic.
+Nothing in the *request path* reads os.environ, and nothing hardcodes a model name. The
+exception is `preflight.py`, which must read provider API keys under the names LiteLLM
+uses (`GROQ_API_KEY` and so on) — those are not `SENTINEL_*` settings. That exception is
+deliberate and is why preflight is not imported by the API.
+
+The rule exists so that when M9 starts routing cheap models to triage and expensive ones
+to synthesis, you change config and not business logic.
 """
 
 from functools import lru_cache

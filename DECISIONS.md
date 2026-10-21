@@ -22,6 +22,80 @@ Format:
 
 ---
 
+## D-020 — Plan v2.1: measure attributable recovery, then defer the rest
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** n/a — a plan. Nothing here has been built. The decisions are recorded so
+M1 is not free to re-litigate them in code.
+**Status:** active — amends D-008 (v2 kept at `docs/PLAN-v2.md`)
+
+v2's finish line (the service is healthy, and the agent can prove it) stands. The ruler
+did not. This entry records the amendments in `docs/PLAN.md` v2.1:
+
+1. **Widen the remedy set, do not score injector-removal.** Primary-score faults are
+   flagd flags the OpenTelemetry demo already ships and known-bad deploys. Chaos Mesh
+   stays for infrastructure faults and for a test that the agent cannot delete experiment
+   CRs. Pod-kill is a control-arm class (it self-heals).
+2. **Three arms.** Agent, no-op, non-LLM baseline. The published number is
+   recovery(agent) − recovery(no-op), with lift vs baseline beside it.
+3. **Leakage is a test.** `ground_truth` is a separate database role. Every tool output
+   is scanned.
+4. **RCAEval is RE2-OB + RE3-OB.** There is no OTel-demo subset. Confirm the manifest
+   before writing a loader; budget a parquet replay adapter. RE1 is out of scope.
+5. **Statistics before scores.** n ≥ 20 per actionable class before a rate is quoted;
+   Wilson 95% intervals; dev/test split frozen at M3; flake-tolerant CI.
+6. **Audit log and injection suite move to M6**, ahead of write access. M9 keeps OPA,
+   redaction and the LiteLLM proxy.
+7. **Temporal owns incident control flow.** LangGraph is the diagnosis graph inside a
+   Temporal activity. Write tools are four declarative verbs (`SetFlag`,
+   `RollbackDeployment`, `ScaleDeployment`, `ApplyConfig`), each idempotent.
+8. **Deferred until after M10:** the state ledger, standing approvals, the referee, and
+   extracting `src/harness/`.
+9. **Hours start being recorded at M1.** M0's 8-hour estimate was not measured. Remaining
+   effort in v2.1 is a new forecast (~164 hrs), not a tighter measurement of v2's 166.
+
+The two questions the audit left for a human are answered here, because the remediation
+plan specified the answers and asked that this work not stop: widen the four-verb set;
+keep the referee and ledger out of the first release.
+
+---
+
+## D-019 — Vendor the two documents the rules depend on
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** n/a — copies. The files exist at the paths CLAUDE.md and CONSTRAINTS.md
+now name.
+**Status:** active
+
+`CLAUDE.md` and `CONSTRAINTS.md` required `../agentic-program/docs/01-conventions.md` and
+`02-definition-of-done.md`. Those files are not in this repository. A clean clone of
+Sentinel could not load the rules the working agreement tells an agent to follow.
+
+Copied, unchanged, to `docs/inherited/`. Deviations from them still go in `OPEN_QUESTIONS.md`.
+If `agentic-program` changes them, bring the change here as a commit.
+
+---
+
+## D-018 — Renumber deferred revisit points after the v2 milestone shift
+**Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
+**Date:** 2026-10-21
+**Verified by:** n/a — documentation. Does not change any code.
+**Status:** active — supersedes the revisit-at-M8 wording in D-003 and D-004
+
+v2 inserted a cloud milestone at M8 and shifted governance and routing to M9. Several
+decisions written against the v1 numbering were left pointing at the old numbers:
+
+| Decision | Was | Is |
+|---|---|---|
+| D-003 LiteLLM proxy | revisit at M8 | revisit at M9 |
+| D-004 two-tier routing | "L1 and M8" | L1 and M9 |
+| ROLLBACK audit-log template | M8 | M6 (moved ahead of write access in v2.1) |
+| OPEN_QUESTIONS cost-reconciliation / proxy | M8 | M9 |
+
+The original entries are left as written (CONSTRAINTS #14). This entry is the correction.
+
+---
+
 ## D-017 — The image is built from the lockfile, runs as non-root, and binds to loopback
 **Decided by:** Claude Sonnet 5.5 (Cursor), executing the audit remediation plan
 **Date:** 2026-10-21

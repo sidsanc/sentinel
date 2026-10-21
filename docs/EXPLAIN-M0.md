@@ -35,8 +35,9 @@ find out your assumptions were wrong.
 | `src/sentinel/llm.py` | The only place that talks to a model | The one door to the AI |
 | `src/sentinel/telemetry.py` | Sets up tracing and logging | The security cameras |
 | `src/sentinel/api.py` | The HTTP routes and the pipeline | The front desk |
-| `src/sentinel/migrate.py` | Applies the SQL files in order | The renovation crew |
-| `tests/` | Proves the three invariants hold | The building inspector |
+| `src/sentinel/migrate.py` | Applies the SQL files in order, skipping `*.down.sql` | The renovation crew |
+| `src/sentinel/preflight.py` | Asks each provider whether the configured model exists | The locksmith checking the keys |
+| `tests/` | Proves the invariants hold | The building inspector |
 
 **"Binding"** — the word you asked about — just means how these files find each other.
 In Python it is imports. `api.py` says `from sentinel.llm import complete`, and now the
@@ -74,8 +75,10 @@ field. Nothing else in the system ever has to wonder whether `service` might be 
 This is called **validating at the boundary** — check once, at the edge, then trust it
 everywhere inside.
 
-Notice `run_id` has a default: `default_factory=uuid4`. If you do not supply one, a random
-ID is generated. If you do supply one, yours is used. That choice matters in step 3.
+`run_id` is **not** a caller-supplied UUID. It is derived from the alert's own identity:
+`(source, fingerprint, starts_at)`. The same firing alert, resent, hashes to the same id.
+A caller-invented UUID would make every Alertmanager retry look new. That choice matters
+in step 3.
 
 ### Step 2 — a span opens
 
@@ -97,27 +100,32 @@ time and the trace becomes the only sane way to see what happened.
 ### Step 3 — the alert is saved (and duplicates collapse)
 
 ```sql
-insert into alerts (...) values (...)
+insert into alerts (...) values (..., 'investigating', lease_until)
 on conflict (run_id) do nothing
 returning id, created_at
+-- if that inserted nothing, a second statement may take over a stranded row:
+update alerts set status = 'investigating', ...
+where run_id = $1 and (status = 'received' or lease expired)
 ```
 
-The `run_id` column is `unique`. `on conflict do nothing` means: if a row with this
-`run_id` already exists, do not insert, do not error, just do nothing.
+The `run_id` column is `unique`. A new alert is written as `investigating` with a short
+lease. If a row with this `run_id` already exists, the insert does nothing, and a second
+statement asks: is this finished, in flight, or stranded after a failed model call?
 
 **Why this matters.** Alert systems retry. Prometheus Alertmanager re-sends a firing alert
 on a repeat interval. Webhooks are "at-least-once" — they promise to deliver, and may
-deliver twice. Without this clause, one flapping alert becomes fifty incidents and fifty
-paid model calls.
+deliver twice. Without an identity key, one flapping alert becomes fifty incidents and
+fifty paid model calls. Without a status, a retry after a *failed* model call is treated
+as "already handled" and the model is never asked again.
 
 This property is called **idempotency**: doing the thing twice has the same effect as
-doing it once. `run_id` is the **idempotency key** — the handle that lets the system
-recognise "I have seen this before."
+doing it once. `run_id` is the **idempotency key**, and it is derived from the alert, not
+supplied by the caller.
 
-How do we know whether it inserted? `returning` gives back a row on insert and nothing on
-conflict. So `row is None` means "this was a duplicate", which is what
-`deduplicated = row is None` captures. When it is a duplicate we skip the model call
-entirely and return what we already have. That is the first cost control in the system.
+The connection is then **released** before the model is asked. A model call takes seconds;
+the pool has ten connections. Holding one per in-flight alert would make the database,
+not the model, the concurrency limit. If the model call fails, the row is handed back to
+`received` so the next delivery can claim it.
 
 ### Step 4 — the model is asked
 
@@ -149,15 +157,23 @@ This split looks fussy at M0 and becomes load-bearing at M6, where the durabilit
 must decide what is worth replaying. Retrying a terminal error just burns money in the
 same shape.
 
-The function returns `LlmResult` — our shape, not the provider's. Note `model=` is the
-model that *actually answered*, which may be the fallback. That is the point of it.
+The function returns `LlmResult` — our shape, not the provider's. `model=` is the model
+that *actually answered*, which may be the fallback. `fallback_used` is an explicit flag
+for that fact, because comparing model names is not reliable: a healthy Groq primary
+already answers under a different prefix than the request. Empty completions and a
+`finish_reason` of `length` are treated as terminal, not as a hypothesis.
 
 ### Step 5 — the attempt and its cost are recorded
 
 ```sql
 insert into investigations (run_id, model, hypothesis, prompt_tokens,
-                            completion_tokens, cost_microdollars, latency_ms)
+                            completion_tokens, cost_microdollars, cost_source,
+                            latency_ms, outcome, finish_reason, fallback_used)
 ```
+
+Failed attempts are recorded too, with a null cost if the provider never billed. Unknown
+cost is distinct from free: `cost_microdollars` is nullable, and `cost_source` says
+whether the number came from LiteLLM, was known-zero (the local model), or unknown.
 
 **Microdollars.** Cost is stored as an integer where 1,000,000 = $1.00. Not a float.
 Floating-point numbers cannot represent most decimal fractions exactly, so summing
@@ -181,8 +197,9 @@ onto the span.
 ## 4. Words you will keep meeting
 
 **Pipeline** — a fixed sequence of steps data passes through. M0's pipeline is: validate →
-store → ask model → record → respond. It is written as plain Python statements in `api.py`
-because with five steps and no branching, that is the clearest thing it can be.
+claim → (release the connection) → ask model → record or release → respond. It is written
+as plain Python statements in `api.py` because with a handful of steps, that is the
+clearest thing it can be.
 
 **State** — the information that persists between steps. M0 barely has any: the alert row,
 and the result variable. At M3 that changes completely. When an agent loops — think,
@@ -191,9 +208,9 @@ far, what have I tried, how many turns have I taken." That is agent state, and i
 M3 introduces LangGraph, which makes state an explicit typed object rather than variables
 scattered through a function.
 
-**State machine** — a system with named states and defined moves between them. `pending →
-investigating → awaiting_approval → resolved`, with rules about which moves are legal. M0
-has no state machine. M3 adds one; M6 makes it survive a crash.
+**State machine** — a system with named states and defined moves between them. M0 already
+has a small one: `received → investigating → investigated`, and back to `received` if the
+model call fails. M3 adds the diagnosis loop; M6 makes the whole incident survive a crash.
 
 **Orchestration** — deciding what runs when, and what happens on failure. At M0 this is
 "the order of the lines in `api.py`." At M5 it is a supervisor fanning work out to four
@@ -213,7 +230,7 @@ why we pin a version.
 assert on the exact text. Instead you build a set of cases with known-correct answers and
 measure *what fraction* it gets right. That percentage is an eval score. M0 has no evals
 because M0 has no intelligence to evaluate. M1 brings in a published benchmark; M3 produces
-your first score; M9 compares it to published baselines.
+your first score; M10 compares it to published baselines.
 
 **Trace / span / waterfall** — see step 2.
 
@@ -232,8 +249,9 @@ your first score; M9 compares it to published baselines.
 | More than one agent | M5 | Needs a single agent that works first |
 | Surviving a crash | M6 | Needs something worth resuming |
 | A user interface | M7 | Needs something worth watching |
-| Policy, redaction, routing | M8 | Needs actions worth restricting |
-| Benchmark scoring | M9 | Needs everything above |
+| The cloud cluster | M8 | Needs something worth deploying |
+| Policy, redaction, routing | M9 | Needs actions worth restricting |
+| Benchmark scoring | M10 | Needs everything above |
 
 If you feel the urge to jump ahead, that table is the argument against it. Each row needs
 the rows above it.
@@ -244,22 +262,21 @@ the rows above it.
 
 ```bash
 cp .env.example .env      # then put a real GROQ_API_KEY in it
-make up                   # Postgres + Jaeger, then migrations
-make dev                  # in a second terminal
+make up                   # Postgres + Jaeger + API, then migrations
 make smoke                # send one alert
 ```
 
-You should get JSON back with a hypothesis, a token count, and
-`total_cost_microdollars`. Then:
+`make up` starts the API. There is no `make dev`. You should get JSON back with a
+hypothesis, a token count, `total_cost_microdollars`, and `fallback_used`. Then:
 
 1. Open `make trace` → the Jaeger UI → service `sentinel` → Find Traces. Click your
    request. You will see `alert.handle` with `llm.complete` nested inside it. Note how much
    of the total time is the model call. It will be nearly all of it.
-2. Run `make smoke` twice with the *same* `run_id` and confirm the second reply says
-   `"deduplicated": true` and the cost did not double.
+2. Run `make smoke` twice with the *same* `fingerprint` and `starts_at` and confirm the
+   second reply says `"deduplicated": true` and the cost did not double.
 3. Break `GROQ_API_KEY` on purpose, make sure `ollama pull llama3.2` has been run, and
-   send another alert. It should still answer — from the fallback. Check the `model` field
-   in the response to confirm which one replied.
+   send another alert. It should still answer — from the fallback. The response and the
+   span both set `fallback_used: true`. `make fallback-rate` should now be non-zero.
 
 Number 3 is the most important thing in this milestone. Most people never see their
 failover actually fire.

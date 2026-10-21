@@ -1,7 +1,9 @@
 # Sentinel — working agreement
 
 An always-on operator for a Kubernetes service: it diagnoses faults, fixes them with human
-approval, and proves the fix worked. Eleven milestones; **M0 is done**, M1 is next.
+approval, and proves the fix worked. Eleven milestones. **M0 was reopened after an audit**
+and closes again when DoD gates 4 and 5 pass; do not start M1 before then. The plan of
+record is `docs/PLAN.md` (v2.1).
 
 This file exists so the steering documents actually load. Everything below is a pointer or
 a rule you will otherwise learn the hard way.
@@ -14,23 +16,24 @@ a rule you will otherwise learn the hard way.
 | `CONSTRAINTS.md` | What you must never do. 14 nevers, 5 always. |
 | `DECISIONS.md` | Why things are this way, and **who decided** |
 | `ROLLBACK.md` | How to undo what you are about to do |
-| `docs/PLAN.md` | The eleven milestones and the seven layers (v2) |
+| `docs/PLAN.md` | The eleven milestones and the seven layers (v2.1; v2 kept) |
 | `docs/EXPLAIN-M0.md` | How the current system works, from first principles |
 | `BUILD_LOG.md` | What broke before, so you don't rediscover it |
 | `SPEC.md` | M0's invariants — each maps to a `test_invariant_*` test |
 
-Inherited conventions live in `../agentic-program/docs/01-conventions.md` (Python 3.12,
-`uv`, `ruff`, `mypy --strict`, `asyncpg` with hand-written SQL, no ORM) and the five
-definition-of-done gates in `02-definition-of-done.md`.
+Inherited conventions live in `docs/inherited/01-conventions.md` (Python 3.12, `uv`,
+`ruff`, `mypy --strict`, `asyncpg` with hand-written SQL, no ORM) and the five
+definition-of-done gates in `docs/inherited/02-definition-of-done.md`.
 
 ## Commands
 
 ```bash
-make up            # Postgres + Jaeger + API, then migrations
-make check-docker  # lint + mypy --strict + preflight + tests   <- use this
-make preflight     # do the configured models actually exist?
-make smoke         # one alert end to end
-make trace         # Jaeger UI at :16686
+make up                  # Postgres + Jaeger + API, then migrations
+make check-docker        # lint + mypy --strict + preflight + tests   <- use this
+make preflight           # do the configured models actually exist?
+make fallback-rate       # share of last-24h answers served by the fallback
+make smoke               # one alert end to end
+make trace               # Jaeger UI at :16686
 ```
 
 **Use `make check-docker`, not `make check`.** Windows Application Control blocks
@@ -45,7 +48,8 @@ unaffected; `make check` is for Linux and CI.
    shape before writing code against it. A provider's docs page listed a model its API had
    already retired (`D-006`). `make preflight` now enforces this for models.
 3. **A dead primary model is invisible.** The fallback absorbs it and the request still
-   returns `200 OK`. Check the `model` field in the response, never just the status code.
+   returns `200 OK`. Check `fallback_used` on the response and `make fallback-rate`, never
+   just the status code or a string-compare of `model` to the request.
 4. **Never mock the datastore.** Real Postgres via testcontainers. Mock the *model*, always.
 5. **Break-verify every invariant test** — remove the invariant, watch that named test fail,
    restore. Three tests once passed with their invariant deliberately removed.
@@ -61,7 +65,8 @@ unaffected; `make check` is for Linux and CI.
 
 ## Shape of the thing
 
-`src/harness/` is reusable platform code and **must never import from `src/sentinel/`**.
-`src/sentinel/` is the domain. The seam is marked now and extracted only when a second
-project uses it. Neither `src/harness/` nor the v2 directories (`mcp/`, `chaos/`,
-`console/`, `deploy/`) exist yet — M1 draws the first of them.
+`src/harness/` is intended reusable platform code and, **when it exists**, must never
+import from `src/sentinel/`. The directory does not exist yet, and nothing enforces the
+seam. If M1 draws it, add an import-linter contract in the same commit. Extraction itself
+waits until a second project uses it, and until the proof milestone exists (D-020).
+Neither `mcp/`, `chaos/`, `console/` nor `deploy/` exist yet — M1 draws the first of them.

@@ -1,7 +1,45 @@
 # Open questions
 
 Conventions require a note here whenever this repo deviates from
-`agentic-program/docs/01-conventions.md`, or where a decision is deferred.
+[`docs/inherited/01-conventions.md`](docs/inherited/01-conventions.md), or where a
+decision is deferred.
+
+---
+
+## Correction: there is no OTel-Demo-derived RCAEval subset
+
+**What was written:** M1 should "lean" the OTel-Demo-derived RCAEval subset for continuity
+with the live cluster (`HANDOVER.md`, this file, plan v2).
+
+**What is true:** RCAEval's 735 cases come from Online Boutique, Sock Shop and Train Ticket.
+There is no OpenTelemetry-demo dataset. See [the Hugging Face listing](https://huggingface.co/datasets/phamquiluan/RCAEval)
+and arXiv 2412.17015.
+
+RE1 is metrics-only (375 cases) and cannot exercise a five-specialist agent. The usable
+sets are RE2 and RE3. The plan's budgeted "loader" also needs a replay adapter: the data is
+parquet, not live Prometheus / Loki / Tempo.
+
+**What to do:** start with RE2-OB + RE3-OB (120 cases, same shop family as the live demo),
+confirm the manifest first, and budget the adapter. The old "leaning" is withdrawn.
+
+**Status:** decided for plan v2.1. Confirm the files exist before M1 writes a loader.
+
+---
+
+## Correction: the harness seam is a comment, not a rule
+
+**What was written:** "`src/harness/` must never import from `src/sentinel/`. Until a
+second project exists, the seam is enforced by an import rule."
+
+**What is true:** `src/harness/` does not exist, and nothing in `pyproject.toml` (no
+import-linter, no ruff TID) enforces any such rule. `llm.py` already imports four domain
+modules, so it cannot move into a harness package without a split that has not been
+designed.
+
+**What to do:** do not claim the seam is enforced. If M1 draws `src/harness/`, add an
+import-linter contract in the same commit. Until then the sentence is an intention.
+
+**Status:** decided.
 
 ---
 
@@ -15,8 +53,9 @@ slot. Worse, it is the reason the primary path never executed once: with no
 `ANTHROPIC_API_KEY` present, every M0 run failed over to the local fallback, so the
 non-zero cost branch of `_extract_cost` was never exercised against a real response.
 
-**What it is now:** `groq/llama-3.3-70b-versatile`, with `ollama/llama3.2` still the
-fallback. Both are open weights.
+**What it is now:** `groq/openai/gpt-oss-120b` (D-006), with `ollama/llama3.2` still the
+fallback. Both are open weights. An intermediate default of `groq/llama-3.3-70b-versatile`
+was tried and rejected: Groq's docs listed it, Groq's API did not.
 
 **The distinction that matters:** open-weights, local-vs-hosted, and free-vs-priced are
 three independent properties and get conflated constantly. An open model on a priced
@@ -27,8 +66,8 @@ not open against closed.
 **What is lost:** nothing structural. Answer quality is explicitly not measured at M0, and
 the model name is one environment variable.
 
-**Status:** decided. Applies to M8 routing too, where "cheap versus frontier" should be
-read as small-local versus large-hosted.
+**Status:** decided. Applies to M9 routing too (D-018), where "cheap versus frontier"
+should be read as small-local versus large-hosted.
 
 ---
 
@@ -66,9 +105,10 @@ routing and fallback behaviour for M0 with one fewer moving part.
 
 **What is lost:** central spend caps per API key, and a shared cache across processes.
 
-**When this changes:** M8, where per-tenant quotas and semantic caching are the point.
+**When this changes:** M9 (D-018), where per-tenant quotas and semantic caching are the
+point. The original revisit was written as M8 against v1 numbering.
 
-**Status:** decided, revisit at M8.
+**Status:** decided, revisit at M9.
 
 ---
 
@@ -77,12 +117,12 @@ routing and fallback behaviour for M0 with one fewer moving part.
 RCAEval wants ~8 cores, 16GB RAM, ~50GB disk on Ubuntu 22.04/20.04, Python 3.12. On
 Windows this means WSL2 or a cloud box. Subsets are published via Hugging Face and Zenodo.
 
-**Question:** start with one dataset (probably the OTel-Demo-derived one, for continuity
-with the live cluster) or pull all nine?
+**Question:** start with one dataset or pull all nine?
 
-**Leaning:** one dataset. Nine is a disk and patience problem before it is a learning one.
+**Leaning:** withdrawn. There is no OTel-demo-derived subset. Start with RE2-OB + RE3-OB
+(120 cases). See the correction at the top of this file.
 
-**Status:** open, decide at the start of M1.
+**Status:** superseded. Confirm the files exist before M1 writes a loader.
 
 ---
 
@@ -91,7 +131,7 @@ with the live cluster) or pull all nine?
 LiteLLM computes cost from a bundled price table, not from provider billing. Drift is
 expected when providers change prices.
 
-**Question:** is a reconciliation step against real billing worth building at M8?
+**Question:** is a reconciliation step against real billing worth building at M9?
 
 **Status:** open, low priority. Note the estimate in the README rather than implying it
 is a bill.
@@ -139,13 +179,16 @@ Added 2026-10-12 with the v2 plan (D-008). None blocks M1.
 - **Recovery oracle thresholds (M1).** Which SLO defines "fixed": error rate and p95 latency
   on synthetic checkout traffic, over what window? Too tight and natural noise reads as an
   outage; too loose and a bad fix passes.
-- **Durability: Temporal or LangGraph's checkpointer alone (M6).** Temporal is the plan.
-  Revisit only if the checkpointer plus an idempotency ledger already gives zero duplicate
-  side effects over a hundred crashes.
+- **Durability: Temporal owns control flow (M6).** Decided in plan v2.1 (D-020). LangGraph
+  is the diagnosis graph *inside* a Temporal workflow, not a second orchestrator. Revisit
+  only if the checkpointer plus an idempotency ledger already gives zero duplicate side
+  effects over a hundred crashes.
 - **Cloud: EKS or GKE (M8).** Leaning EKS for how common it is in job descriptions; GKE
   Autopilot is simpler and often cheaper. Either way the cluster is destroyed after each
   session, and the cost of a demo session is recorded.
 - **Tracing backend: Langfuse, with LangSmith optional (M3).** Both accept OTLP, so
   instrument once with OpenTelemetry and keep the choice reversible.
 - **When to extract `src/harness/` (after M10).** Only when a second project, such as
-  Apprentice, actually imports it. Until then the seam is enforced by an import rule.
+  Apprentice, actually imports it. There is no import rule today; if the directory is
+  created, add an import-linter contract in the same commit. Extraction itself is deferred
+  until the proof milestone exists (D-020).

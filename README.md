@@ -7,10 +7,9 @@ loop: it ranks causes with evidence, proposes a fix, executes it only after a hu
 approves, and proves the service recovered with an independent health probe, rolling back
 if it did not.
 
-**Status: M0 of 11 — the walking skeleton.** There is no intelligence yet, by design.
-The plan was revised to v2 on 2026-10-12; see `docs/PLAN.md` and `DECISIONS.md` D-008.
-New here? Read [`docs/EXPLAIN-M0.md`](docs/EXPLAIN-M0.md), which explains every part of
-this from first principles.
+**Status: M0 of 11 — the walking skeleton, reopened after audit and closing.** There is
+no intelligence yet, by design. The plan of record is v2.1 (`docs/PLAN.md`, D-008 then
+D-020). New here? Read [`docs/EXPLAIN-M0.md`](docs/EXPLAIN-M0.md).
 
 ## What works today
 
@@ -19,13 +18,16 @@ One alert in, one hypothesis out, fully wired end to end:
 ```mermaid
 flowchart LR
     A[POST /alerts] --> B[validate<br/>AlertIn]
-    B --> C[(store alert<br/>idempotent on run_id)]
-    C -->|new| D[ask model<br/>llm.complete]
-    C -->|duplicate| G[return existing]
-    D --> E[(record attempt<br/>+ cost)]
-    E --> F[sum run cost]
-    F --> G[respond]
-    D -.span.-> T[Jaeger]
+    B --> C[derive run_id from<br/>source + fingerprint + starts_at]
+    C --> D[(claim: received to<br/>investigating, or take over a lease)]
+    D -->|owned| E[release the DB connection]
+    E --> F[ask model<br/>llm.complete]
+    F --> G[(record attempt + cost<br/>mark investigated)]
+    D -->|already done| H[return existing]
+    D -->|in flight| H
+    F -.on failure.-> I[(release back to received)]
+    G --> H
+    F -.span.-> T[Jaeger]
     A -.span.-> T
 ```
 
@@ -39,23 +41,27 @@ make trace                    # trace UI at :16686
 ```
 
 Without any API key it still runs, provided `ollama pull llama3.2` has been done: the
-primary model fails and the fallback answers. That is worth watching once — check
-`gen_ai.response.model` on the `llm.complete` span and you will see it say `ollama/...`
-when you asked for Groq. Most people never see their failover actually fire.
+primary model fails and the fallback answers. That is worth watching once — the response
+and the `llm.complete` span both set `fallback_used: true`. Comparing `model` to the
+request name is not a check: a healthy Groq primary already answers under a different
+prefix. `make fallback-rate` is the dead-primary check. Most people never see their
+failover actually fire.
 
 Both models are open weights. The split is large-hosted against small-local, not open
 against closed — an open model on a priced endpoint is what makes the cost path real.
 Swapping either is an environment variable, never a code change.
 
-Tests run in the container against the compose Postgres:
+Tests run in the container against a **separate** `sentinel_test` database, never the
+dev one:
 
 ```bash
 make test-docker
+make check-docker        # lint + mypy --strict + preflight + tests
 ```
 
 `make test` runs them on the host with a throwaway Postgres via testcontainers. On
 Windows machines where Application Control blocks unsigned native DLLs, LiteLLM cannot
-import on the host at all — use `make test-docker` there.
+import on the host at all — use `make test-docker` / `make check-docker` there.
 
 ## The M0 gate
 
@@ -76,16 +82,21 @@ Both models are open weights. The split is large-hosted (Groq) versus small-loca
 | Invariant | Test |
 |---|---|
 | The alert survives total failure of the model call | `tests/test_invariant_alert_survives_model_failure.py` |
+| A failed delivery is retriable; the retry reaches the model | `tests/test_invariant_failed_delivery_is_retriable.py` |
 | Duplicate delivery yields one incident and one model call | `tests/test_invariant_delivery_is_idempotent.py` |
-| Every call records integer cost; run totals sum | `tests/test_invariant_cost_is_recorded.py` |
+| Identity is the alert's, not a caller-supplied UUID | `tests/test_invariant_delivery_identity.py` |
+| Every recorded cost is honest (unknown ≠ free) | `tests/test_invariant_cost_is_honest.py` |
+| No connection is held across the model call | `tests/test_invariant_no_connection_held_during_model_call.py` |
+| Fallback is an explicit signal | `tests/test_invariant_fallback_is_visible.py` |
+| All model access goes through `llm.complete` | `tests/test_invariant_model_access.py` |
 | No provider exception escapes as a 500 | `tests/test_failure_untyped_provider_error.py` |
 
-Each was verified by breaking the code and watching the test fail — see `BUILD_LOG.md`.
-Tests run against a real Postgres via testcontainers. The datastore is never mocked; the
+Each invariant test was verified by breaking the code and watching that named test fail —
+see `BUILD_LOG.md`. Tests run against a real Postgres. The datastore is never mocked; the
 model always is.
 
 ```bash
-make check     # lint + mypy --strict + tests
+make check-docker     # lint + mypy --strict + preflight + tests
 ```
 
 ## Known limitations
@@ -98,25 +109,27 @@ make check     # lint + mypy --strict + tests
 - Traces go to Jaeger, not Langfuse. See `OPEN_QUESTIONS.md` for why, and when that changes.
 - Classification of "all fallbacks failed" is a message-matching heuristic, because
   LiteLLM discards the typed exception in that path. Documented in `llm.py`.
-- A broken primary model is invisible from the outside: the fallback absorbs it and the
-  request still returns `200`. Only the `model` field in the response reveals it. There is
-  no alert on "primary is down" — that belongs with the governance layer at M9.
+- A broken primary model is invisible from the HTTP status: the fallback absorbs it and
+  the request still returns `200`. `fallback_used` and `make fallback-rate` are the
+  signals. There is no alert on "primary is down" — that belongs with governance at M9.
+- `SPEC.md` is missing one failure scenario (retry after model failure). A coding agent
+  must not edit it; a human has to add the line.
 
 ## Where this is going
 
 | | Milestone | Adds |
 |---|---|---|
-| M0 | Walking skeleton | ✅ this |
-| M1 | The ruler | Chaos Mesh injector, SLO recovery oracle, RCAEval loader |
+| M0 | Walking skeleton | this (reopened, closing) |
+| M1 | The ruler | flagd + Chaos Mesh faults, SLO oracle, no-op / baseline arms, RCAEval RE2-OB / RE3-OB |
 | M2 | Tools | MCP servers over Prometheus, Loki, Tempo, Kubernetes, git |
-| M3 | One agent | LangGraph, typed state, diagnosis baseline, Langfuse |
-| M4 | Memory and state | Hybrid retrieval, service graph, governed state ledger |
+| M3 | One agent | LangGraph diagnosis graph, typed state, diagnosis baseline, Langfuse |
+| M4 | Memory | Hybrid retrieval, service graph (state ledger deferred) |
 | M5 | The swarm | Five parallel specialists, ranking, red herrings |
-| M6 | Act and verify | RBAC-scoped fixes, Temporal, approval gate, verify-or-rollback |
+| M6 | Act and verify | Temporal owns control flow; audit log + injection suite first; RBAC-scoped idempotent writes |
 | M7 | Console | Next.js incident view, streaming, approve/reject |
 | M8 | Cloud | Terraform, EKS, Helm, ArgoCD, GitHub Actions |
-| M9 | Governance and routing | OPA, redaction, injection defence, referee, LiteLLM proxy |
-| M10 | Proof | Live fault suite and RCAEval in CI, regression gate |
+| M9 | Governance and routing | OPA, redaction, LiteLLM proxy (referee deferred) |
+| M10 | Proof | Live fault suite and RCAEval in CI, flake-tolerant regression gate |
 
-Full plan: [`docs/PLAN.md`](docs/PLAN.md) (v2). The v1 plan is at
-[`docs/PLAN-v1.md`](docs/PLAN-v1.md) and https://claude.ai/code/artifact/ce661b32-602a-46bd-98d7-b0c1caf3ffd9
+Full plan: [`docs/PLAN.md`](docs/PLAN.md) (v2.1). v2 is kept at
+[`docs/PLAN-v2.md`](docs/PLAN-v2.md); v1 at [`docs/PLAN-v1.md`](docs/PLAN-v1.md).

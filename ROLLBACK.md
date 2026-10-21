@@ -15,7 +15,8 @@ It is not, because **rollback complexity accrues silently**, one milestone at a 
 | M3 | Postgres checkpointer — real agent state now lives in the DB |
 | M4 | Embeddings — re-embedding costs money and hours |
 | M6 | **Temporal workflow histories** — in-flight workflows replay against new code and fail non-deterministically. Reverting code is not enough. |
-| M8 | Append-only audit log — irreversible *by design* |
+| M6 | Append-only audit log — irreversible *by design*. Moved ahead of write access (plan v2.1). |
+| M8 | Cloud account state (EKS, registry, secrets) — `terraform destroy` is the reversal |
 
 Each of those is cheap to document on the day it is built and expensive to reconstruct
 later. The asymmetry is the whole argument: ~2 minutes per risky change now, versus an
@@ -82,8 +83,10 @@ model you are switching to actually exists.
 
 ### If the primary provider is down
 
-Nothing to do. The fallback answers automatically. Confirm with the `model` field in the
-response, **not** the status code — a dead primary still returns `200`.
+Nothing to do. The fallback answers automatically. Confirm with `make fallback-rate` and
+the `fallback_used` field on the investigation, **not** the status code and **not** by
+comparing model names — a healthy primary already differs from its own request by a prefix
+(D-014). A dead primary still returns `200`.
 
 ---
 
@@ -210,6 +213,9 @@ in-flight causes non-deterministic replay failures. Reversal must cover: drainin
 terminating in-flight workflows, workflow versioning, and whether the idempotency ledger
 must be reconciled after. **Do not deploy a workflow change without this section filled in.**
 
-**M8 — audit log.** Append-only on purpose. There is no reversal, only compensation: a
+**M6 — audit log.** Append-only on purpose. There is no reversal, only compensation: a
 correcting entry that references the one being corrected. Say so explicitly rather than
-implying it can be undone.
+implying it can be undone. (v2 placed this at M9; v2.1 moved it ahead of write access.)
+
+**M8 — cloud.** `terraform destroy` is the reversal. The session bill must be written down
+before destroy, or the cost of a demo is a guess.
