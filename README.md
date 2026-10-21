@@ -7,8 +7,8 @@ loop: it ranks causes with evidence, proposes a fix, executes it only after a hu
 approves, and proves the service recovered with an independent health probe, rolling back
 if it did not.
 
-**Status: M0 of 11 — the walking skeleton, reopened after audit and closing.** There is
-no intelligence yet, by design. The plan of record is v2.1 (`docs/PLAN.md`, D-008 then
+**Status: M0 of 11 done — walking skeleton. M1 (the ruler) is next.** There is no
+intelligence yet, by design. The plan of record is v2.1 (`docs/PLAN.md`, D-008 then
 D-020). New here? Read [`docs/EXPLAIN-M0.md`](docs/EXPLAIN-M0.md).
 
 ## What works today
@@ -119,7 +119,7 @@ make check-docker     # lint + mypy --strict + preflight + tests
 
 | | Milestone | Adds |
 |---|---|---|
-| M0 | Walking skeleton | this (reopened, closing) |
+| M0 | Walking skeleton | this |
 | M1 | The ruler | flagd + Chaos Mesh faults, SLO oracle, no-op / baseline arms, RCAEval RE2-OB / RE3-OB |
 | M2 | Tools | MCP servers over Prometheus, Loki, Tempo, Kubernetes, git |
 | M3 | One agent | LangGraph diagnosis graph, typed state, diagnosis baseline, Langfuse |

@@ -1,8 +1,7 @@
 # Sentinel — working agreement
 
 An always-on operator for a Kubernetes service: it diagnoses faults, fixes them with human
-approval, and proves the fix worked. Eleven milestones. **M0 was reopened after an audit**
-and closes again when DoD gates 4 and 5 pass; do not start M1 before then. The plan of
+approval, and proves the fix worked. Eleven milestones. **M0 is done**; M1 (the ruler) is next. The plan of
 record is `docs/PLAN.md` (v2.1).
 
 This file exists so the steering documents actually load. Everything below is a pointer or

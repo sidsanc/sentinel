@@ -448,3 +448,16 @@ edited by a coding agent.
 The route is still synchronous. Alert and incident are still one id. Alertmanager's
 grouped webhook is still not accepted. There is still no alert on fallback rate. Hours
 for M0 were still not tracked. Commits are still unpushed.
+
+---
+
+## 2026-10-21 — M0 closed; M1 started
+
+Pushed `main` to origin (`8eada3b..e5ce945`). M0 is recorded done: walking skeleton,
+audit defects fixed, docs and plan v2.1. DoD gates 1–5 passed in the previous two
+entries; this entry is the close, not a re-verification of the suite.
+
+`SPEC.md` still lacks the retry failure-scenario line. It is never edited by a coding
+agent; the gap is named in `HANDOVER.md`. M1 does not depend on that line.
+
+M1 begins this session. Hours in `docs/HOURS.md`.
