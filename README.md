@@ -40,6 +40,17 @@ make smoke                    # send one alert
 make trace                    # trace UI at :16686
 ```
 
+The shop Sentinel will operate is a separate cluster:
+
+```bash
+make cluster-up               # k3d + pinned OpenTelemetry demo (needs Docker)
+make shop-forward             # store at :8080; flags at /feature/ — leave running
+```
+
+Do not helm-install onto Docker Desktop Kubernetes. `chaos/up.ps1` refuses any
+kubectl context other than `k3d-sentinel`. Flag names live in `OPEN_QUESTIONS.md`,
+read from the running flagd config, not from a docs page.
+
 Without any API key it still runs, provided `ollama pull llama3.2` has been done: the
 primary model fails and the fallback answers. That is worth watching once — the response
 and the `llm.complete` span both set `fallback_used: true`. Comparing `model` to the

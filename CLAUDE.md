@@ -33,6 +33,9 @@ make preflight           # do the configured models actually exist?
 make fallback-rate       # share of last-24h answers served by the fallback
 make smoke               # one alert end to end
 make trace               # Jaeger UI at :16686
+make cluster-up          # k3d cluster + pinned OpenTelemetry demo (M1)
+make shop-forward        # demo store on :8080 (leave running)
+make cluster-down        # delete the k3d cluster
 ```
 
 **Use `make check-docker`, not `make check`.** Windows Application Control blocks

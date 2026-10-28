@@ -1,4 +1,4 @@
-.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean
+.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean cluster-up cluster-down shop-forward
 
 help:
 	@echo "make up        start Postgres + Jaeger + API, then run migrations"
@@ -11,7 +11,10 @@ help:
 	@echo "make test      run the test suite (starts its own Postgres container)"
 	@echo "make check-docker  lint + typecheck + tests, all in the container"
 	@echo "make check     same, host-native (needs a host that can load native DLLs)"
-	@echo "make down      stop containers"
+	@echo "make down           stop containers"
+	@echo "make cluster-up     k3d + OpenTelemetry demo (M1)"
+	@echo "make cluster-down   delete the k3d cluster"
+	@echo "make shop-forward   port-forward the demo store to :8080"
 
 up:
 	docker compose up -d --wait
@@ -110,3 +113,13 @@ check-docker-strict: lint typecheck-docker preflight-strict test-docker
 clean:
 	docker compose down -v
 	rm -rf .pytest_cache .ruff_cache .mypy_cache
+
+# M1: the shop Sentinel will operate. Pin and flags are in chaos/README.md.
+cluster-up:
+	powershell -NoProfile -File chaos/up.ps1
+
+cluster-down:
+	powershell -NoProfile -File chaos/down.ps1
+
+shop-forward:
+	kubectl --namespace otel-demo port-forward svc/frontend-proxy 8080:8080

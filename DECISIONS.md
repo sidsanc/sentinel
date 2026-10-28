@@ -22,6 +22,30 @@ Format:
 
 ---
 
+## D-022 — Pin the OpenTelemetry demo Helm chart; confirm flags live
+**Decided by:** Claude Sonnet 5.5 (Cursor), starting M1
+**Date:** 2026-10-27
+**Verified by:** `helm search repo open-telemetry/opentelemetry-demo --versions` on this
+host returned chart **0.42.6** / app **3.1.0** as the current latest. Cluster path
+verified 2026-10-27 by Grok 4.6 (Cursor): `make cluster-up` left helm release
+`otel-demo` **deployed** on context `k3d-sentinel` (API `https://127.0.0.1:6550`);
+`GET /` and `GET /feature/` on the forwarded shop returned 200; flag names were read
+from configmap `flagd-config` and the Flagd-ui HTML and recorded in
+`OPEN_QUESTIONS.md`. The kubelet `registry-qps` extraArgs in `chaos/k3d.yaml` were
+added after this cluster existed — they are the intended fix for "pull QPS exceeded"
+on a fresh create, not the path this session used (this session `crictl pull`-ed the
+remainder).
+**Status:** active
+
+M1's shop is the Helm chart `open-telemetry/opentelemetry-demo`, not a hand-rolled
+manifest and not docker-compose. The version is an argument to `helm upgrade --install`
+in `chaos/up.ps1`. Bumping it is a deliberate commit, not a silent `helm repo update`.
+
+k3d cluster name is `sentinel`. Demo namespace is `otel-demo`, so later Sentinel RBAC
+cannot accidentally share a namespace with the target.
+
+---
+
 ## D-021 — Milestone work lands through a pull request
 **Decided by:** the user, recorded by Claude Sonnet 5.5 (Cursor)
 **Date:** 2026-10-21

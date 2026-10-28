@@ -6,12 +6,14 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-10-21 · by Claude Sonnet 5.5 (Cursor), closing M0 and starting M1
+**Last updated:** 2026-10-27 · by Grok 4.6 (Cursor), M1 cluster bootstrap verified
 
 ## Where we are
 
-**M0 is done.** Cost path closed, audit defects fixed, docs match the system, plan is
-v2.1. `main` is pushed to origin (`e5ce945`). Next milestone is **M1 — the ruler**.
+**M0 is done.** `main` is at `1815aec` on origin. **M1 cluster bootstrap is verified
+on this machine, not yet on `main`.** Branch `m1-cluster` holds k3d + the pinned
+OpenTelemetry demo. Next: open the first M1 PR (D-021) with an explainer in the body.
+Do not start M2.
 
 The primary score is recovery attributable to the agent on faults with a legitimate
 operator remedy (flagd + known-bad deploys), minus a no-op arm, beside a non-LLM baseline.
@@ -21,21 +23,25 @@ operator remedy (flagd + known-bad deploys), minus a no-op arm, beside a non-LLM
 ```bash
 make up                  # Postgres + Jaeger + API, then migrations
 make check-docker        # lint + mypy --strict + preflight + 53 tests   <- use this
-make check-docker-strict # same, but preflight fails if it could not run (use in CI)
-make test-docker         # the suite, in a separate sentinel_test database
-make preflight           # do the configured models actually exist?
+make cluster-up          # k3d sentinel + otel-demo chart 0.42.6
+make shop-forward        # store :8080, flags :8080/feature/
+make cluster-down        # delete the k3d cluster
 make fallback-rate       # share of answers in the last 24h served by the FALLBACK model
 make smoke               # one alert end to end
 ```
 
+k3d cluster `sentinel` and helm release `otel-demo` (namespace `otel-demo`, context
+`k3d-sentinel`, API `https://127.0.0.1:6550`) were **deployed** this session. Flag
+names are in `OPEN_QUESTIONS.md`. A `make shop-forward` may still be running.
+
 ## What to watch out for
 
+- **Never helm-install onto `docker-desktop`.** `chaos/up.ps1` refuses any context
+  other than `k3d-sentinel`. The first create's native-exit miss did exactly that.
+- **`host.docker.internal` is not the k3d API on this host.** Use `127.0.0.1:6550`.
 - **`make fallback-rate` is the dead-primary check.** Comparing `model` to the request
   name is not a check.
 - **The test suite refuses to run against the dev database.** It uses `sentinel_test`.
-- **After changing dependencies, run `uv lock` and commit `uv.lock`.**
-- **Down-migrations are lossy and say so.** Read `ROLLBACK.md` before using one.
-- **Ports are loopback-only** (127.0.0.1). Do not widen until M9 adds authentication.
 - **Use `make check-docker`, not `make check`.**
 - **Docker Desktop is usually not running.** Start it and allow ~20–80 s before `make up`.
 - **PowerShell mangles JSON passed to `curl.exe -d`.** Send the body from a file.
@@ -44,24 +50,23 @@ make smoke               # one alert end to end
 
 ## In progress
 
-**M1.** Cluster bootstrap (k3d + OpenTelemetry demo), flagd faults confirmed against the
-live config, Chaos Mesh for infra classes, SLO oracle, no-op/baseline arms, `ground_truth`
-role, leakage scanner, RCAEval manifest then adapter skeleton. Hours in `docs/HOURS.md`.
-**From M1, major work goes through PRs** (D-021), not a direct push to `main`.
-Each of those PRs gets an explainer pass (why / design / architecture / code) in the
-PR body before you are asked to merge.
+**M1, first PR.** Cluster bootstrap only. Later M1 PRs: Chaos Mesh (infra only), SLO
+oracle, no-op/baseline arms, `ground_truth` role + down-migration, leakage scanner,
+RCAEval manifest then adapter. Hours in `docs/HOURS.md`.
+**From M1, major work goes through PRs** (D-021). Each PR gets an explainer pass in
+the body.
 
 ## Needs a human
 
 - **`SPEC.md` still needs one line**, and it is "never edited by a coding agent": under
   *Failure scenarios*, add *model failure then retry → the retry is investigated, not
   deduplicated*. M0 is closed with this named gap.
+- **Review and merge the `m1-cluster` PR** once it is open.
 
 ## Next
 
-Finish M1's gate before starting M2. Confirm flagd flag names against the running demo.
-Confirm the RCAEval RE2-OB / RE3-OB manifest before writing a loader. Do not inject Chaos
-Mesh faults as the scored recovery set.
+Finish M1's gate before starting M2. Chaos Mesh next, still not as scored recoveries.
+Confirm the RCAEval RE2-OB / RE3-OB manifest before writing a loader.
 
 ## Read these first, in this order
 
@@ -69,8 +74,8 @@ Mesh faults as the scored recovery set.
 |---|---|
 | `CLAUDE.md` | The working agreement; loads automatically |
 | `docs/PLAN.md` | v2.1 — M1 is the ruler |
-| `BUILD_LOG.md` (latest entries) | What broke, including the audit |
+| `BUILD_LOG.md` (latest entries) | What broke, including k3d on this host |
 | `docs/EXPLAIN-M0.md` | How the current system works |
 | `CONSTRAINTS.md` | What you must not do |
-| `DECISIONS.md` | D-010 to D-020 |
+| `DECISIONS.md` | D-010 to D-022 |
 | `ROLLBACK.md` | How to undo what you are about to do |

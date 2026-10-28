@@ -451,6 +451,47 @@ for M0 were still not tracked. Commits are still unpushed.
 
 ---
 
+## 2026-10-27 — M1 cluster bootstrap, verified on k3d-sentinel
+
+First M1 slice: k3d cluster `sentinel` + Helm chart `open-telemetry/opentelemetry-demo`
+0.42.6 in namespace `otel-demo`. Helm release status **deployed**. Store and Flagd-ui
+both 200 on the forwarded proxy. Eighteen flag names recorded in `OPEN_QUESTIONS.md`
+from the live configmap, matched against the UI HTML.
+
+### What broke
+
+**1. Native exit codes do not throw in PowerShell.** `$ErrorActionPreference = "Stop"`
+does not stop `k3d` / `helm` / `kubectl`. The first `k3d cluster create` hit a 180s
+deadline pulling `rancher/k3s:v1.35.5-k3s1`, k3d rolled the cluster back, and the
+script kept going. Helm then installed the demo onto the current context,
+`docker-desktop` — a 120-day-old Docker Desktop Kubernetes cluster, not the shop.
+Uninstalled; namespace stuck Terminating until it finally dropped. `chaos/up.ps1` now
+checks `$LASTEXITCODE` after every native call and refuses to helm unless
+`kubectl config current-context` is `k3d-sentinel`.
+
+**2. `host.docker.internal` is the wrong API address on this host.** k3d's default
+kubeconfig server is `https://host.docker.internal:<port>`. Here that name resolves to
+`192.168.86.137`, which does not accept the mapped API port (Windows firewall).
+`https://127.0.0.1:6550` returns `/readyz` immediately. `chaos/k3d.yaml` now binds
+`kubeAPI` to `127.0.0.1:6550`; the script rewrites any leftover
+`host.docker.internal` server URL to loopback and waits for `/readyz` before helm.
+
+**3. k3s kubelet default `registryPullQPS` is 5.** The demo starts ~30 pods at once.
+Many landed in `ImagePullBackOff` with `pull QPS exceeded` (ghcr.io, docker.io, quay).
+Helm `--wait --timeout 20m` expired with grafana still pulling. Images were already
+in containerd minutes later; kubelet had backed off. Recovered with sequential
+`crictl pull` inside `k3d-sentinel-server-0`, then a grafana pod delete, then
+`helm upgrade --wait`. Timeout is now 40m. `chaos/k3d.yaml` raises kubelet
+`registry-qps=20` / `registry-burst=40` for the *next* create; those extraArgs were
+not on the cluster this session used.
+
+### Status
+
+Cluster bootstrap is verified. Chaos Mesh, the SLO oracle, control arms, `ground_truth`,
+leakage, and RCAEval are not in this slice. M1's gate is not met.
+
+---
+
 ## 2026-10-21 — M0 closed; M1 started
 
 Pushed `main` to origin (`8eada3b..e5ce945`). M0 is recorded done: walking skeleton,
