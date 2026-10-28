@@ -11,9 +11,9 @@ file is stale: fix it before doing anything else.
 ## Where we are
 
 **M0 is done.** `main` is at `1815aec` on origin. **M1 cluster bootstrap is verified
-on this machine, not yet on `main`.** Branch `m1-cluster` holds k3d + the pinned
-OpenTelemetry demo. Next: open the first M1 PR (D-021) with an explainer in the body.
-Do not start M2.
+on this machine.** First M1 PR is open: https://github.com/sidsanc/sentinel/pull/1
+(branch `m1-cluster`, explainer in the body). Do not start M2. Do not merge until
+reviewed.
 
 The primary score is recovery attributable to the agent on faults with a legitimate
 operator remedy (flagd + known-bad deploys), minus a no-op arm, beside a non-LLM baseline.
@@ -50,7 +50,7 @@ names are in `OPEN_QUESTIONS.md`. A `make shop-forward` may still be running.
 
 ## In progress
 
-**M1, first PR.** Cluster bootstrap only. Later M1 PRs: Chaos Mesh (infra only), SLO
+**M1, first PR open.** Cluster bootstrap only. Later M1 PRs: Chaos Mesh (infra only), SLO
 oracle, no-op/baseline arms, `ground_truth` role + down-migration, leakage scanner,
 RCAEval manifest then adapter. Hours in `docs/HOURS.md`.
 **From M1, major work goes through PRs** (D-021). Each PR gets an explainer pass in
@@ -61,7 +61,7 @@ the body.
 - **`SPEC.md` still needs one line**, and it is "never edited by a coding agent": under
   *Failure scenarios*, add *model failure then retry → the retry is investigated, not
   deduplicated*. M0 is closed with this named gap.
-- **Review and merge the `m1-cluster` PR** once it is open.
+- **Review and merge [PR #1](https://github.com/sidsanc/sentinel/pull/1)** (cluster bootstrap).
 
 ## Next
 
