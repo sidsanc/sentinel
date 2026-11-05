@@ -492,6 +492,54 @@ leakage, and RCAEval are not in this slice. M1's gate is not met.
 
 ---
 
+## 2026-11-04 — Reviewing the M1 cluster PR
+
+Re-verified the open PR a week after it was written, on a cold machine. The cluster
+survived: k3d `sentinel` came back after a Docker Desktop restart, all 29 demo pods
+reached Running, helm release `otel-demo` 0.42.6 still **deployed**, store and Flagd-ui
+both 200. All eighteen flag names and their `off` defaults match what was recorded.
+
+### What broke
+
+**4. Starting Docker Desktop silently repoints kubectl at `docker-desktop`.** Observed
+directly: `kubectl config current-context` was `k3d-sentinel` before Docker Desktop was
+launched and `docker-desktop` after. Nothing in the repo did this.
+
+This is the same hazard as failure 1 above, from a different direction, and it fires on
+every Docker Desktop start — which on this host is every session, because Docker is
+usually not running. `chaos/up.ps1` already refuses to helm onto the wrong context, so
+the install path was safe. **`make shop-forward` was not**: it ran a bare `kubectl`
+against whatever the current context happened to be.
+
+Verified both ways, with the hostile context left in place:
+
+```
+kubectl config current-context                 -> docker-desktop
+kubectl --namespace otel-demo port-forward ... -> Error: namespaces "otel-demo" not found
+make shop-forward (--context k3d-sentinel)     -> 200 on / and /feature/
+```
+
+The fix is to name the context rather than guard it: a `KUBE_CONTEXT` variable that every
+cluster target passes to `kubectl`. A guard can only reject a wrong context after
+something has already selected it; naming it cannot be wrong. Later M1 work adds more
+kubectl calls, and each one would otherwise inherit this.
+
+### Still unverified
+
+**The fresh-create path has never been run.** `chaos/k3d.yaml`'s kubelet `registry-qps` /
+`registry-burst` args are the fix for failure 3, and the cluster in use predates them, as
+D-022 says plainly. So the most load-bearing line in that file is unexercised — the same
+shape as the dead model default that survived six weeks because `.env` always overrode it.
+Closing it means deleting a working cluster and rebuilding from cold registries. Worth
+doing before M1's gate is claimed.
+
+### Status
+
+53 tests pass, `mypy --strict` clean, preflight OK on both models. M1's gate is still not
+met.
+
+---
+
 ## 2026-10-21 — M0 closed; M1 started
 
 Pushed `main` to origin (`8eada3b..e5ce945`). M0 is recorded done: walking skeleton,

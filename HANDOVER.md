@@ -38,6 +38,10 @@ names are in `OPEN_QUESTIONS.md`. A `make shop-forward` may still be running.
 
 - **Never helm-install onto `docker-desktop`.** `chaos/up.ps1` refuses any context
   other than `k3d-sentinel`. The first create's native-exit miss did exactly that.
+- **Starting Docker Desktop repoints kubectl to `docker-desktop`.** It happens on every
+  Docker start, silently. Cluster Makefile targets now pass `--context $(KUBE_CONTEXT)`;
+  any new kubectl call must too. Check with `kubectl config current-context` before
+  trusting a bare `kubectl`.
 - **`host.docker.internal` is not the k3d API on this host.** Use `127.0.0.1:6550`.
 - **`make fallback-rate` is the dead-primary check.** Comparing `model` to the request
   name is not a check.
