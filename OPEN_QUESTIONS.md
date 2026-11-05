@@ -208,7 +208,16 @@ assume flipping the default variant is enough until the injector PR reads this J
 again. Which of these enter the primary score is an M1 injector decision, not this
 bootstrap. `emitRawPii` does not.
 
-**Status:** recorded. Re-read the configmap if the chart pin moves.
+`paymentFailure`'s variant named `90%` has the value **0.95**, not 0.9. `cartFailure`'s
+`90%` is 0.9, so this is a mislabel in the chart, not a convention. It matters because
+the injector will name a variant and the `ground_truth` ledger will record what it
+named: selecting `90%` and labelling the fault "90% of payments fail" would be wrong by
+five points. **Record the variant's value, not its name.** Re-read on a pin bump.
+
+**Status:** recorded. Re-read the configmap if the chart pin moves. Re-confirmed
+2026-11-04 by Claude Opus 5 (Claude Code) against the live configmap on `k3d-sentinel`:
+all eighteen names and `off` defaults unchanged, and `productCatalogFailure`'s
+both-branches-`off` targeting still present.
 
 ---
 

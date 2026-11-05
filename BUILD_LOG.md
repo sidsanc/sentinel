@@ -524,6 +524,12 @@ cluster target passes to `kubectl`. A guard can only reject a wrong context afte
 something has already selected it; naming it cannot be wrong. Later M1 work adds more
 kubectl calls, and each one would otherwise inherit this.
 
+**5. `paymentFailure`'s `90%` variant is 0.95.** Found while confirming the flag table
+against the live configmap. `cartFailure`'s `90%` is 0.9, so this is an upstream mislabel,
+not a convention. The injector must record the variant's *value* in `ground_truth`, not
+its name, or the label is wrong by five points — the exact class of error M1 exists to
+prevent. Recorded in `OPEN_QUESTIONS.md`.
+
 ### Still unverified
 
 **The fresh-create path has never been run.** `chaos/k3d.yaml`'s kubelet `registry-qps` /
