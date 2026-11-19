@@ -530,9 +530,33 @@ not a convention. The injector must record the variant's *value* in `ground_trut
 its name, or the label is wrong by five points — the exact class of error M1 exists to
 prevent. Recorded in `OPEN_QUESTIONS.md`.
 
+### Closed 2026-11-18: the fresh-create path now verified
+
+The first attempt failed for an unrelated reason worth recording. Docker Desktop stopped
+while the rebuild ran in the background, and `docker pull` then failed with
+`error getting credentials ... A specified logon session does not exist`, because
+`credsStore` is `desktop` and the helper needs a running Docker. The pre-pull step is the
+first native call in `chaos/up.ps1`, so the whole create aborted there. Nothing to fix in
+the repo; Docker must be up and stay up for the duration.
+
+A second, honest mistake of mine: I backgrounded the run as
+`make cluster-up > log 2>&1; echo EXIT=$?; tail -20 log`, so the harness saw `tail`'s exit
+status, not make's, and reported success for a run that had failed. **When a background
+command's exit code matters, it must be the last thing the shell runs.**
+
+Re-run with Docker up: **the cold create works.** Cluster created, chart installed, helm
+revision 1 `deployed`, 30/30 pods Running in about five minutes, and **zero**
+`pull QPS exceeded` or `ImagePullBackOff` in the log. The kubelet `registry-qps=20` /
+`registry-burst=40` extraArgs do what failure 3 said they would. This was a genuinely cold
+create: the previous cluster was deleted, so the node's containerd image cache went with
+it. Five minutes rather than the 30-40 estimated, because the host Docker cache still held
+the layers.
+
+D-022's unverified clause is now closed.
+
 ### Still unverified
 
-**The fresh-create path has never been run.** `chaos/k3d.yaml`'s kubelet `registry-qps` /
+~~**The fresh-create path has never been run.**~~ Closed above, 2026-11-18. `chaos/k3d.yaml`'s kubelet `registry-qps` /
 `registry-burst` args are the fix for failure 3, and the cluster in use predates them, as
 D-022 says plainly. So the most load-bearing line in that file is unexercised — the same
 shape as the dead model default that survived six weeks because `.env` always overrode it.
