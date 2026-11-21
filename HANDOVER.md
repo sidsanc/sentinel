@@ -25,6 +25,13 @@ has no field granularity, the oracle moves out of the cluster, and the recovery 
 is measured rather than chosen. `docs/PLAN.md` is amended; the unresolved items are the
 last section of `OPEN_QUESTIONS.md`.
 
+D-024 then added what D-023 had left out, at the user's instruction: `docs/PLAN.md` §11 now
+carries the users and jobs, seven numbered non-goals, six trust boundaries, what Sentinel
+does when Sentinel is broken, and versioning. The last of those found a real M6 constraint
+nobody had written down: **an incident workflow paused at approval for hours cannot have a
+new worker deployed underneath it** without non-deterministic replay. M6 owes a named test
+for that.
+
 **Next action, and it is cheap:** verify whether AIOpsLab (Microsoft) and ITBench (IBM)
 already score mitigation on this demo. The novelty claim in PLAN §1 depends on the answer
 and the claim is currently unverified.

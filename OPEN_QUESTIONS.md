@@ -215,7 +215,8 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
   synthetic *checkout* traffic, so only flags on the checkout path can turn it red. Of the
   eighteen recorded above, the usable count is expected to be far smaller. Measure it before
   promising a fault pool, because n per class depends on it.
-- **What does Sentinel do when Sentinel is down? (needed by M6.)** Unspecified: Temporal
-  unavailable, Postgres unavailable, stale Prometheus/Loki/Tempo data, partial API-server
-  outage. The default should probably be escalate-and-stop, but it is not written anywhere
-  and the review flagged it in all three verdicts.
+- **RESOLVED 2026-11-20 (D-024) — What does Sentinel do when Sentinel is down?** It
+  escalates and stops, and it degrades *closed*: if the oracle is unreachable, nothing may
+  be called recovered. Full table of failure modes is `docs/PLAN.md` §11.4 — Temporal down,
+  Postgres down, primary model down, telemetry stale beyond threshold, approver silent.
+  Written, not yet implemented; it lands with M6.

@@ -22,6 +22,71 @@ Format:
 
 ---
 
+## D-024 — The product layer goes in: users, non-goals, trust boundaries, versioning
+**Decided by:** the user, overruling the drafting agent   **Date:** 2026-11-20
+**Verified by:** NOT VERIFIED — plan change only. One claim inside it is a property of
+Temporal, not of this repo, and is marked as needing a test at M6.
+**Status:** active — supersedes the "deliberately not changed" clause of D-023. The rest
+of D-023 stands.
+
+D-023 declined to add personas, tenancy and a release strategy, on the grounds that all
+three jurors listed them because they had been asked a product-doc question, and that a
+solo learning project should not pad its plan to satisfy a rubric. The user rejected that
+reasoning and asked for them. They are now §11 of `docs/PLAN.md`.
+
+The user was right, and the drafting agent's reasoning was wrong in a specific way worth
+recording, because it is a failure mode an agent will repeat:
+
+1. **It bundled three unlike things under one dismissal.** "Personas, multi-tenancy and
+   release strategy" are not one category. Two of them turned out to be load-bearing.
+2. **It missed a hard technical constraint by filing it under product paperwork.**
+   "Release strategy" for this system means **Temporal workflow versioning**, and an
+   incident workflow in this design sits paused at human approval for *hours*. Deploying a
+   worker underneath an in-flight workflow replays its history against new code; if the
+   shape changed, the replay is non-deterministic and the incident corrupts. That is a
+   constraint on M6's design, and nothing in the plan mentioned it. Finding it required
+   writing the section the agent argued against writing.
+3. **Non-goals are cheap and load-bearing in a long plan.** Seven of them now exist, and
+   §11.2 is the thing a future milestone has to argue against. The plan had eleven
+   milestones and no written list of what it refuses to become.
+
+What went in, and why each earns its place rather than filling a template:
+
+- **§11.1 users and jobs.** Primary user is the on-call engineer on a small team; the
+  secondary user is the engineer deciding whether to trust an AI operator at all, which is
+  who the README's numbers are actually written for. That second reader is the reason the
+  control arms exist, and naming them changes what the README leads with.
+- **§11.2 seven numbered non-goals**, including "not autonomous" (CI auto-accept is a test
+  harness, not a product mode) and "not a diagnosis-accuracy project" (RCAEval is
+  secondary; naming the cause without fixing it does not meet the claim).
+- **§11.3 six trust boundaries, tabulated.** This is the section that pays for itself: the
+  RBAC shape and the admission policy of §2 are now *derivable* from B1–B3 rather than
+  asserted. B4 (the model provider is an untrusted sink) and B5 (telemetry is an
+  attacker-controlled source) were both already true and both unwritten.
+  **Tenancy is deferred as a feature and settled as a schema decision:** incident and audit
+  tables carry a `target` key from the first migration, constant for now, because adding a
+  discriminator to an append-only audit log later is a migration no one wants to write. One
+  column now, the feature never or after M10.
+- **§11.4 what Sentinel does when Sentinel is broken.** Default: **escalate and stop.**
+  Most importantly it degrades *closed* — if the oracle is unreachable, nothing may be
+  called recovered, because that is the central claim. This **resolves** the open question
+  "What does Sentinel do when Sentinel is down?" raised by D-023's review and recorded in
+  `OPEN_QUESTIONS.md`.
+- **§11.5 versioning.** The rule is that an in-flight incident completes on the code it
+  started with, via worker build IDs or `patched` guards. **M6 carries a named test:** start
+  an incident, pause at approval, deploy a changed worker, approve, and it must complete —
+  break-verified by making a non-deterministic change and watching the test fail. Write-verb
+  schemas are versioned too, and an idempotency key is honoured only for the same verb
+  version, because a replay across a schema change is a new write, not a no-op.
+  Sentinel's own release gets no canary: there is one deployment and no second population,
+  so a canary would be theatre. The gate is smoke-then-weekly-no-regression instead.
+- **§11.6** records which contracts deliberately land later and with which milestone's
+  gate, so "not written yet" is distinguishable from "forgotten".
+
+Still not added, and this time with a reason that survives the above: nothing about
+multi-cluster operation, and no canary or staged-rollout machinery. Both are features of a
+second deployment that does not exist. §11.3 says what would change if one ever did.
+
 ## D-023 — The ruler, hardened: what the design review changed
 **Decided by:** the user, authorising the changes; Claude Opus 5 (Claude Code) running the
 review and drafting   **Date:** 2026-11-20
@@ -30,6 +95,8 @@ inside it *were* checked against Kubernetes semantics and are marked below; ever
 else is a design decision awaiting implementation at M1/M6.
 **Status:** active — amends D-020 and D-022 (v2.1 stays the plan of record; this is v2.1's
 second amendment, not a v3)
+**Partly superseded:** the "What was raised and deliberately not changed" clause below was
+overruled by the user; see **D-024**. Changes 1-22 stand.
 
 An independent design review was run over the plan: three jurors on separate vendors
 (OpenAI Codex `gpt-5.6-terra`, Groq `gpt-oss-120b` open-weights, Anthropic Claude Opus),

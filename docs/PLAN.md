@@ -646,7 +646,142 @@ Four minutes.
 
 ---
 
-## 11. References
+## 11. Who it is for, what it will not do, and how it changes safely
+
+Added by D-024. An earlier draft of D-023 left this out on the grounds that a solo
+learning project does not need personas. That was wrong on two counts: the non-goals are
+what stop scope creep in a plan this long, and **workflow versioning is a hard technical
+constraint of M6**, not a product-doc formality — an incident workflow sits paused at
+human approval for hours, and deploying new worker code underneath it is the canonical
+Temporal failure.
+
+### 11.1 The user, and the jobs
+
+**Primary user: the on-call engineer on a small team running microservices on Kubernetes.**
+Not an SRE org with a platform team. One person, paged at 2am, who has seen this shape of
+alert before and knows that the first fifteen minutes are always the same mechanical
+investigation: what changed, which service, is it the flag or the deploy.
+
+The jobs, in that engineer's words:
+
+1. *"Tell me what changed, with the evidence, before I am awake enough to grep."*
+2. *"Propose the one action and let me approve it. Do not take it."*
+3. *"Prove it actually worked, so I can go back to sleep."*
+
+**Secondary user: the engineer deciding whether to trust an AI operator at all.** For them
+the harness is the product and the agent is the sample. This is the user the README's nine
+numbers are written for, and the reason the control arms exist.
+
+**Explicitly not the user:** a team wanting general autonomous remediation; anyone running
+on something other than Kubernetes; anyone who wants the fix applied without a human.
+
+### 11.2 Non-goals
+
+Numbered so a future milestone can be argued against one.
+
+1. **Not autonomous.** Human approval is structural, not a setting. CI auto-accepts so the
+   suite can run unattended; that is a test harness, not a product mode.
+2. **Not a general remediation platform.** Three write verbs, two scored fault families.
+   Widening either is a decision entry, not a feature.
+3. **Not multi-cluster and not multi-tenant.** See 11.3.
+4. **Not monitoring or alerting.** Sentinel consumes an alert. It does not decide what is
+   worth paging for.
+5. **Not an LLM-judge benchmark.** If a number in the README ever depends on a model
+   grading output, that number is wrong.
+6. **Not production-ready for someone else's cluster**, and the README says so until a
+   threat model and an upgrade path exist for one.
+7. **Not a diagnosis-accuracy project.** RCAEval is the secondary score. A system that
+   names the right cause and cannot fix it has not met the central claim.
+
+### 11.3 Trust boundaries and tenancy
+
+Single cluster, single target namespace, single approver. That is the shape, and writing
+the boundaries down now is what makes the RBAC and the admission policy in §2 derivable
+rather than guessed.
+
+| # | Boundary | Sentinel's rights across it |
+|---|---|---|
+| B1 | The target namespace (`otel-demo`) | Read all; write **only** the three verbs of §2, gated by the ValidatingAdmissionPolicy |
+| B2 | The chaos namespace and the `chaos-mesh.org` API group | **None.** No read, no write. Enforced in RBAC, not by the leakage scanner |
+| B3 | The `ground_truth` role in Postgres | **No `SELECT`.** The injector writes it with a privileged role; scoring reads it; agent tools never touch it |
+| B4 | The model provider (Groq, OpenRouter, Ollama) | An **untrusted sink.** Prompt content crosses it from M3. Redaction and budget ceilings land with M3, not M9 (D-023) |
+| B5 | Telemetry content — log lines, trace attributes, k8s events | An **untrusted source.** It is attacker-controlled input. A planted instruction that causes a write is a failed M6 gate |
+| B6 | The approver | The only principal that may authorise a mutation. Identity is recorded on every write in the audit log |
+
+**Tenancy is deferred as a feature and fixed as a schema decision.** Multi-tenancy is not
+built and is not planned. But the incident and audit tables carry a `target` key from the
+first migration, constant for now, because adding a tenant discriminator to an append-only
+audit log later is a migration no one wants to write. One column now; the feature never, or
+after M10.
+
+What *would* change if a second target namespace ever existed: one ServiceAccount per
+target namespace, one admission-policy binding per namespace, and the oracle's probe
+endpoint becomes per-target. None of that is work today. All of it is cheap because the
+boundary is written here.
+
+### 11.4 What Sentinel does when Sentinel is broken
+
+The default is **escalate and stop.** It never acts on stale or missing evidence, because a
+wrong write is worse than a slow page. This resolves the open question of the same name.
+
+| Failure | Behaviour |
+|---|---|
+| The oracle is unreachable or its probe is failing for its own reasons | **Do not apply a fix, and do not resolve an incident.** Nothing may be called recovered without the oracle's verdict — that is the central claim, and it degrades closed |
+| Temporal is down | No new incident starts. In-flight incidents resume where they paused when it returns; that is what durable execution is for |
+| Postgres is down | No incident starts. A diagnosis that cannot be recorded did not happen |
+| The primary model is down | The fallback serves it, and `fallback_used` is recorded. A run where the fallback served every step is reported, not hidden (CONSTRAINTS #1, D-005) |
+| Telemetry is stale beyond a per-source threshold | Diagnose with an explicit staleness flag on the hypothesis, and **propose no write.** Stale metrics are how an agent confidently fixes the wrong thing |
+| The approver never answers | The incident expires at a deadline, unresolved and recorded as such. It is not auto-approved |
+
+Sentinel's own latency target, for the record: a credible first hypothesis in **under five
+minutes** from alert receipt. This is a target to measure against at M3, not a promise.
+
+### 11.5 Versioning and release
+
+**Workflow versioning is the load-bearing one.** An incident workflow can be paused at
+approval for hours. Deploying a new worker underneath it replays its history against new
+code, and if the shape changed, the replay is non-deterministic and the incident corrupts.
+
+The rule: **an in-flight incident completes on the code it started with.** Mechanically,
+that is Temporal worker versioning with build IDs, or `patched`/`GetVersion` guards for
+in-place changes. Either way M6 carries a named test for it:
+
+> Start an incident, let it pause at approval, deploy a changed worker, then approve.
+> The incident must complete correctly. Break-verify it by making a non-deterministic
+> change and watching the test fail.
+
+**Write-verb schemas are versioned.** The three verbs are an API a model calls and a human
+approves. Changing a verb's schema changes what an approval meant. So each verb carries a
+version, the audit log records the version used, and an idempotency key is honoured only
+for the same verb version — a replay across a schema change is a new write, not a no-op.
+
+**Sentinel's own release** is a Helm chart onto the one cluster. No canary, because there is
+one deployment and no second population to compare against; inventing one would be
+theatre. The gate instead: deploy, run the smoke suite, and the next weekly full-n run must
+not fail the regression rule in §8. Model versions are pinned and recorded per run (D-023),
+so a provider swapping the model behind a name cannot read as a regression.
+
+**Schema and plan changes** already have their rule: a down-migration and a `ROLLBACK.md`
+entry in the same commit (CONSTRAINTS #10), and a decision entry that supersedes rather
+than rewrites (CONSTRAINTS #14).
+
+### 11.6 Contracts that land with their milestone
+
+The review also named workflow states, the approval-signal schema, the MCP tool schemas
+and table ownership as missing. They are not written here because writing them before the
+code exists produces fiction. Each lands in the milestone that needs it, as part of that
+milestone's gate:
+
+| Contract | Lands at | Owner of the record |
+|---|---|---|
+| `ground_truth` and incident table ownership, per-role grants | M1 | numbered migration + `ROLLBACK.md` |
+| MCP tool schemas, typed, with bounded output | M2 | the server module, asserted in tests |
+| Workflow states and transitions; the approval-signal schema | M6 | the Temporal workflow, plus a diagram in `docs/` |
+| Audit record shape | M1 (log starts early, D-023) | migration |
+
+---
+
+## 12. References
 
 - Always-On Agents survey, persistent memory, state and governance — arXiv 2606.30306
 - Governance Decay (policy loss after compaction) — arXiv 2606.22528
