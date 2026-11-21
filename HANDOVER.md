@@ -32,9 +32,21 @@ nobody had written down: **an incident workflow paused at approval for hours can
 new worker deployed underneath it** without non-deterministic replay. M6 owes a named test
 for that.
 
-**Next action, and it is cheap:** verify whether AIOpsLab (Microsoft) and ITBench (IBM)
-already score mitigation on this demo. The novelty claim in PLAN §1 depends on the answer
-and the claim is currently unverified.
+**D-025 answered the prior-art question, and the answer stings.** `SRE-Marathon`
+(arXiv 2609.33023, Sep 2026) already does no-action-arm attribution with a non-LLM Runbook
+baseline on this same Astronomy Shop. PLAN §1's novelty claim was false and is rewritten.
+Its published result matters more than the collision: **a rule-based Runbook scores 33.5
+where the best pure LLM agent scores 25.9.** Expect `lift_vs_script` at or below zero and
+design for it.
+
+What survives: nothing gates a *rollback* on an independent probe (2 of 23 OSS projects
+verify at all, none acts on it); enforcement that survives a stolen token; no benchmark
+measures a human-gated operator; and a difference of binary recovery rates with Wilson
+intervals, where the published numbers carry none.
+
+**Next action:** before writing the probe, spike **Argo Rollouts `AnalysisTemplate`** — it
+already does probe-decides-then-reverts and may replace a hand-rolled oracle (see
+`OPEN_QUESTIONS.md`). Then M1's injector, oracle and blind baseline per D-023.
 
 ## What runs
 

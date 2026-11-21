@@ -199,13 +199,20 @@ Added 2026-10-12 with the v2 plan (D-008). None blocks M1.
 
 Two of these block a claim rather than a milestone. Recorded so M1 does not close over them.
 
-- **Does AIOpsLab (Microsoft) or ITBench (IBM) already do this? (blocks the novelty claim,
-  verify before M1 closes.)** The review claims both inject faults into microservice demos
-  and score *mitigation*, not just diagnosis, and that ITBench may use the OpenTelemetry
-  Astronomy Shop itself. **UNVERIFIED, and it came from the juror that shares the drafting
-  model, in both rounds** — weak evidence, high stakes. If it holds, the 'none of them
-  centre verified recovery' claim in PLAN §1 narrows to something smaller and the ADR says
-  so plainly. Verifying it is cheap: read the two papers and their repos.
+- **RESOLVED 2026-11-20 (D-025) — does prior art already do this?** Yes. The juror was
+  right and then some: **SRE-Marathon (arXiv 2609.33023)** already runs a no-action control
+  arm and a non-LLM Runbook baseline on this same Astronomy Shop, verified deterministically.
+  AIOpsLab scores mitigation and has adopted our flagd injector; ITBench scores `% Resolved`
+  on `otel-demo`. PLAN §1 is rewritten. Still open, an hour each: is ITBench's resolution
+  check harness-side or agent-side? Do AIOpsLab's astronomy-shop problems have mitigation
+  variants, or only detection and localization? Does kubernaut's zero-LLM Effectiveness
+  Monitor actually ship in a build?
+- **Should the oracle and rollback trigger be Argo Rollouts `AnalysisTemplate` rather than
+  hand-rolled? (M1, decide before writing the probe.)** Argo Rollouts and Flagger already
+  implement probe-decides-then-automatically-reverts, with `Inconclusive` pausing for a
+  human. Reusing it is less code and a stronger claim, since the novelty is an LLM proposal
+  entering that gate, not the gate. Against: it is built around canary rollouts, so a flag
+  fault may not fit its model. Spike it before building the probe.
 - **The models have already seen this demo. (No fix known; probe is cheap.)** The OTel
   demo's flag names and service topology are near-certainly in pretraining data, so a
   correct diagnosis may be recall rather than reasoning, and nothing in the current design

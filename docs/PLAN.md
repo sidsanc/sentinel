@@ -107,12 +107,46 @@ service recovered — and rolls back if it did not.
 - A git repo of deliberately bad deploys for the change-correlation agent.
 - Your own MCP servers over each telemetry source and the Kubernetes API.
 
-### Prior art
+### Prior art — read it before M1 closes (D-025)
 
-`HolmesGPT` (CNCF sandbox) is the most prominent open-source SRE agent;
-`Tracer-Cloud/opensre` is the closest in architecture. **Read neither before M5**, then
-write an ADR on where your design differs. Neither centres verified recovery attributable
-to the agent, which is the reason this plan exists.
+**The earlier version of this section was wrong.** It said no prior work centres verified
+recovery attributable to the agent, and told you to read none of it before M5. A scan in
+D-025 found that claim false, and the deferral is what let it stand. The rule is reversed:
+reading this is a prerequisite for M1, not an M5 chore.
+
+What actually exists:
+
+| Work | What it already does | Where it stops |
+|---|---|---|
+| **SRE-Marathon** `arXiv:2609.33023` (Sep 2026) | **The collision.** No-action control arm on the *same* Astronomy Shop, a non-LLM rule-based "Runbook" baseline, deterministic recovery verification with no model judge, change-driven faults through the release pipeline | Reports a *ratio of continuous degradation integrals* with **no confidence intervals**, 3 runs, seed spread 7.3–20.1 on a 100-point scale. Fully autonomous — no approval gate |
+| **AIOpsLab** (Microsoft) `arXiv:2501.06706` | Scores **Mitigation** as a first-class task; has added the Astronomy Shop and injects via the `flagd-config` ConfigMap — our exact mechanism | Oracle is pod health, not a user-facing SLO. Mitigation variants for ~10 problem families, mostly not the flagd ones. No no-op arm |
+| **ITBench** (IBM) `arXiv:2502.05352` | `% Resolved` on `opentelemetry-demo` in namespace `otel-demo`, via Prometheus alert clearance | No control arms. Alert clearance, not a transaction probe |
+| **HolmesGPT** (CNCF, ~4k stars) | The project we will be compared to. Acts, with a scoped ClusterRole and an approval gate | The mutating tool is a catch-all `run_kubectl_command`; `allowArbitraryKubectlCommands` defaults true; and its docs concede **"the approval is enforced by Holmes, not by the server"**. Zero post-action verification |
+| **Argo Rollouts / Flagger** | `AnalysisTemplate` already *is* an independent probe whose failure **automatically aborts and reverts**, with `Inconclusive` pausing for a human | Judges a canary, not an agent's diagnosis. **Evaluate reusing this before hand-rolling the oracle and rollback trigger** |
+| **kubernaut** (37★), **pagerless**, **k8s4claw** (11★) | The only open-source projects close to this write-path and verification design — one has a zero-LLM effectiveness monitor, one binds approval to a content hash, one keeps the LLM out of the write path entirely | kubernaut emits a *score*, not a gate. pagerless actuates through a PR. k8s4claw has no verification at all. **None gates a rollback on a probe** |
+
+**What is not novel, and must not be claimed:** verified recovery attributed to a no-op arm
+(SRE-Marathon), an LLM-free oracle (standard here), Wilson intervals in Kubernetes AIOps
+(`arXiv:2609.23766`), the three-arm design (SRE-Marathon, plus two GitHub projects), or a
+human approval gate (table stakes in open source now).
+
+**What survives, and is what this plan is for:**
+
+1. **Nothing gates a rollback on an independent probe's verdict.** Two of twenty-three
+   open-source projects verify recovery after acting; **none acts on the result.** That
+   loop is mature only in non-LLM progressive delivery. Putting an LLM's proposed
+   remediation inside it is M6, and it is the differentiator in fact.
+2. **Enforcement that survives a stolen token** — the ValidatingAdmissionPolicy of §2,
+   against an incumbent whose own docs admit the agent enforces its own approval.
+3. **No benchmark measures a human-gated operator.** Every benchmark is autonomous; every
+   shipped product gates on a human. The industry measures a thing it does not ship.
+4. **A difference of binary verified-recovery rates with Wilson intervals and a
+   pre-registered n**, where the published attribution numbers have no intervals at all.
+5. **A user-facing checkout probe** rather than pod health or alert clearance.
+
+Report SRE-Marathon's `Degrad.Level` beside our own attributable recovery so the numbers
+are comparable to a published leaderboard. The M10 ADR is a positioning document against
+named work, not a greenfield claim.
 
 ---
 
@@ -788,6 +822,25 @@ milestone's gate:
 - RCAEval — `phamquiluan/RCAEval` (Hugging Face / Zenodo); systems are Online Boutique,
   Sock Shop, Train Ticket; use RE2-OB and RE3-OB; arXiv 2412.17015
 - HolmesGPT — `HolmesGPT/holmesgpt`; opensre — `Tracer-Cloud/opensre`
+- **Prior art found by the D-025 scan (2026-11-20).** Read SRE-Marathon first.
+  - SRE-Marathon — arXiv 2609.33023 (no-action arm + Runbook baseline, on this same app)
+  - AIOpsLab — arXiv 2501.06706 · `microsoft/AIOpsLab` (scores mitigation; flagd injector)
+  - ITBench — arXiv 2502.05352 · `itbench-hub/ITBench` (`% Resolved` on `otel-demo`)
+  - SREGym — arXiv 2605.07161 · Incident-Arena — arXiv 2610.00648 (do-nothing control, bootstrap CIs)
+  - TriFleetRCA — arXiv 2609.23766 (Wilson intervals, RCA only) · MicroRemed — arXiv 2511.01166
+  - "measurement substrate for agentic Kubernetes operations" — arXiv 2605.23058 (names the
+    agent-disabled-baseline gap and does not fill it; best single citation for the gap)
+  - "Attributing Agent Failures ... Needs an Executed Counterfactual" — arXiv 2611.05650
+  - Terminal-Bench 2.0 — arXiv 2601.11868 §2.3 (the admission rule: a no-op dummy agent
+    must fail; and it reports 95% CIs) · SWE-bench — arXiv 2310.06770 §2.1 (fail-to-pass)
+  - Argo Rollouts `AnalysisTemplate` — `argoproj/argo-rollouts`; Flagger — `fluxcd/flagger`
+    (probe decides, rollback follows — without an LLM; evaluate reuse at M1/M6)
+  - Closest OSS write-path / verification designs: `jordigilh/kubernaut`,
+    `a-hagi613/pagerless`, `Prismer-AI/k8s4claw`; three-arm precedents:
+    `RoopanshuSD/cloud-remediation-agent`, `Dhruv-Sharma29/reliable-operations-agent`
+  - Netflix ChAP — arXiv 1905.04648 (a control arm that controls the *fault*, not the
+    remediator) · Waymo safety impact — arXiv 2312.12675 (difference with 95% CIs, against
+    a reconstructed benchmark; ours is executable)
 - OpenTelemetry demo — `open-telemetry/opentelemetry-demo` (flagd faults are in the
   demo's own config)
 - Chaos Mesh — `chaos-mesh/chaos-mesh`
