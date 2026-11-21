@@ -192,3 +192,30 @@ Added 2026-10-12 with the v2 plan (D-008). None blocks M1.
   Apprentice, actually imports it. There is no import rule today; if the directory is
   created, add an import-linter contract in the same commit. Extraction itself is deferred
   until the proof milestone exists (D-020).
+
+---
+
+## Open: raised by the D-023 design review, 2026-11-20
+
+Two of these block a claim rather than a milestone. Recorded so M1 does not close over them.
+
+- **Does AIOpsLab (Microsoft) or ITBench (IBM) already do this? (blocks the novelty claim,
+  verify before M1 closes.)** The review claims both inject faults into microservice demos
+  and score *mitigation*, not just diagnosis, and that ITBench may use the OpenTelemetry
+  Astronomy Shop itself. **UNVERIFIED, and it came from the juror that shares the drafting
+  model, in both rounds** — weak evidence, high stakes. If it holds, the 'none of them
+  centre verified recovery' claim in PLAN §1 narrows to something smaller and the ADR says
+  so plainly. Verifying it is cheap: read the two papers and their repos.
+- **The models have already seen this demo. (No fix known; probe is cheap.)** The OTel
+  demo's flag names and service topology are near-certainly in pretraining data, so a
+  correct diagnosis may be recall rather than reasoning, and nothing in the current design
+  tells those apart. Cheapest probe: rename the flags to opaque identifiers in a variant
+  run and compare diagnosis accuracy. If it collapses, the score was measuring memory.
+- **How many flags can the oracle actually see? (M1, measure it.)** The probe drives
+  synthetic *checkout* traffic, so only flags on the checkout path can turn it red. Of the
+  eighteen recorded above, the usable count is expected to be far smaller. Measure it before
+  promising a fault pool, because n per class depends on it.
+- **What does Sentinel do when Sentinel is down? (needed by M6.)** Unspecified: Temporal
+  unavailable, Postgres unavailable, stale Prometheus/Loki/Tempo data, partial API-server
+  outage. The default should probably be escalate-and-stop, but it is not written anywhere
+  and the review flagged it in all three verdicts.

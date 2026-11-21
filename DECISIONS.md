@@ -22,6 +22,174 @@ Format:
 
 ---
 
+## D-023 — The ruler, hardened: what the design review changed
+**Decided by:** the user, authorising the changes; Claude Opus 5 (Claude Code) running the
+review and drafting   **Date:** 2026-11-20
+**Verified by:** NOT VERIFIED — plan change only, no code changed. Two factual claims
+inside it *were* checked against Kubernetes semantics and are marked below; everything
+else is a design decision awaiting implementation at M1/M6.
+**Status:** active — amends D-020 and D-022 (v2.1 stays the plan of record; this is v2.1's
+second amendment, not a v3)
+
+An independent design review was run over the plan: three jurors on separate vendors
+(OpenAI Codex `gpt-5.6-terra`, Groq `gpt-oss-120b` open-weights, Anthropic Claude Opus),
+same brief, no cross-talk, in two rounds — round one on the metric and scope, round two on
+architecture, feasibility and completeness. All three rounds-two verdicts were
+**SOLID BUT INCOMPLETE**. Full briefs and verdicts were session artifacts, not committed;
+the findings that survived are below.
+
+**The Claude juror shares this file's drafting model and is therefore a correlated voice,
+not independent corroboration.** It produced the most specific findings. Two of them were
+checkable and were checked; the rest are recorded as design changes on their merits.
+
+### What the review confirmed, and must not be traded away
+
+Unanimous, and the reason the plan survives the review intact in shape: the oracle-first
+admission rule for a fault class, enforcement that lives outside the model, and the
+statistical rules fixed before any number exists. No amendment below weakens these three.
+
+### Changed — the write path
+
+1. **RBAC alone does not enforce the closed verb set. Verified: it cannot.** Kubernetes
+   RBAC grants verb-on-resource (`patch deployments`, `update configmaps`); it has no
+   field granularity, and "roll back to a named revision" is not a verb — it is a
+   client-side patch of the pod template. As written, the closed set was enforced by
+   Sentinel's own MCP server code, which holds the token, so the claim "a prompt can be
+   summarised away; a ServiceAccount cannot" was weaker than the plan stated. M6 adds a
+   **ValidatingAdmissionPolicy** (CEL) bound to the agent ServiceAccount, allowing changes
+   only to the pod-template image and `replicas`, and to the flagd ConfigMap pinned by
+   `resourceNames`. This is enforcement outside Sentinel's code, which is what the rule
+   always meant. It is GA on the pinned k3s 1.35.
+2. **`RollbackDeployment` is not idempotent as specified. Verified.**
+   `kubectl rollout undo --to-revision` creates a *new* revision on every invocation, so a
+   replay mutates. It is re-specified as a compare-and-set patch of the pod template to the
+   target revision's spec: already-at-target is a no-op.
+3. **`SetFlag` is a read-modify-write of one shared ConfigMap.** Concurrent incidents — or
+   the injector racing the agent — lose updates. It takes `resourceVersion` optimistic
+   concurrency and retries on conflict.
+4. **`ApplyConfig` is dropped from the M6 verb set.** An open-ended verb inside a set whose
+   whole purpose is to be closed. If a real fault class needs it, it returns with a schema
+   naming the exact keys it may write. Three verbs at M6.
+5. **Declarative intent is not the same as the cluster's side effects.** Each verb records
+   its preconditions and the postcondition the oracle or the API server must show. Rollout
+   reconciliation and admission webhooks can produce effects the request did not name.
+
+### Changed — the ruler (M1)
+
+6. **The baseline is no longer told the fault class.** It was a scripted runbook that
+   applied "the known flag or revision" for the injected class — which made it an oracle
+   upper bound, not a baseline, and drove `lift_vs_script` toward zero or negative by
+   construction. It becomes a **blind heuristic: revert the most recent change**, with the
+   same observability access the agent has and no access to `ground_truth`.
+7. **A fault class is admitted to the primary score only if the blind baseline can fail
+   it.** New hard cases are required: two flags flipped at once, a bad revision that is not
+   the newest, a benign decoy change landing beside the harmful one. A class the blind
+   revert always fixes measures nothing about an agent.
+8. **The oracle moves out of the system-under-test's failure domain.** Probe, Sentinel and
+   the demo on one k3d node means CPU-pressure faults can turn the probe red independently
+   of the injected fault. The probe runs off-cluster, or on a reserved node. The demo's own
+   load generator is turned off so the probe's traffic is the only traffic.
+9. **The recovery deadline per fault class is measured at M1, not chosen.** A deadline
+   picked by hand will roll back correct-but-slow fixes — flagd ConfigMap propagation and
+   pod restarts both take real time. M1 measures time-to-green for the legitimate remedy
+   per class and sets the deadline from that distribution.
+10. **Duplicate mutations are counted by an outside witness.** The k3d apiserver audit
+    policy is enabled and mutation counts come from it. Sentinel's own append-only ledger
+    cannot see a duplicate created by a crash between the cluster write and the ledger
+    write — which is the exact window the M6 gate is about.
+11. **The audit log starts at M1/M2, not M6.** The evidence needed to justify a diagnosis
+    and to measure leakage exists from the first tool call, not from the first write.
+
+### Changed — state, durability and statistics
+
+12. **Temporal gets its own database.** "Postgres + pgvector, one store for state, queues
+    and vectors" was wrong: Temporal owns its persistence schema, and mixing it with
+    application migrations, vector workloads and scoring state couples blast radius and
+    maintenance. Separate database (same server is fine locally). Temporal owns queueing;
+    the application does not also have queues.
+13. **Temporal is the only durability system.** LangGraph's own checkpointer is turned off.
+    A Temporal retry re-runs the whole diagnosis activity — double cost and possibly a
+    different hypothesis — so the activity result is cached on an attempt-invariant key and
+    the activity heartbeats.
+14. **The nightly full suite is not nightly.** 20 recoveries x 3 arms x the actionable
+    classes, at ten to twenty minutes per trial including reset, is tens of cluster-hours.
+    Nightly runs the smoke suite; the full-n suite runs weekly, and the budget gate moves
+    with it.
+15. **Trials are not iid, and the intervals say so.** Back-to-back trials on one cluster
+    share warm pods, caches and Kafka backlog. M1 specifies reset hygiene between trials
+    and randomised arm order, and the published interval is stated for what it is:
+    reliability on a frozen fault set, not generalisation to unseen faults.
+16. **The model version behind every run is recorded.** A hosted provider can change the
+    model behind a name, which would read as a regression in the weekly gate.
+17. **Cost ceilings and log redaction move before M3, not M9.** Raw telemetry starts
+    leaving for a third-party provider at M3; redaction arriving at M9 is six milestones of
+    egress. Per-run budget ceilings land with the first agent, not with the governance
+    milestone.
+
+### Changed — memory and leakage
+
+18. **Retrieval is in scope for the leakage scanner.** Incident memory and postmortems
+    built from earlier injected trials will retrieve "flag X, reset X" on the test set.
+    The scanner reads retrieval results, not only tool outputs, and memory contents are
+    controlled by the frozen dev/test split or reset per trial. Without this, M4 onward
+    silently invalidates the primary score.
+19. **Recorded, not solved: the models have seen this demo.** The OpenTelemetry demo's
+    flag names and service topology are near-certainly in pretraining data, so diagnosis
+    may be recall rather than reasoning. Nothing in the current design distinguishes them.
+    Tracked in `OPEN_QUESTIONS.md`; a flag-renaming experiment is the cheapest probe.
+
+### Changed — scope and prior art
+
+20. **Prior art is read before M1 closes, not before M5.** Specifically **AIOpsLab**
+    (Microsoft) and **ITBench** (IBM), which the review claims already inject faults into
+    microservice demos — possibly this one — and already score mitigation. **This claim is
+    UNVERIFIED and came from the correlated juror in both rounds.** Verifying it is the
+    next action. If it holds, the novelty claim in §1 narrows and the ADR says so.
+21. **M8 (cloud: EKS, ArgoCD) and M9 (OPA, per-step routing) are deferred past M10.**
+    Unanimous across both review rounds. k3d plus Helm already carries the claim, and the
+    admission policy in change 1 does what OPA was there for. **M5 (swarm) is deferred
+    until M3 shows a measured shortfall a swarm would fix.** The console stays at
+    evidence / proposal / approve / reject / outcome.
+22. **The business-impact number (on-call minutes saved) is removed from the ten numbers**
+    until something measures it. It was already admitted as unsolved in
+    `OPEN_QUESTIONS.md`; carrying it as a headline number was aspirational.
+
+### What was raised and deliberately not changed
+
+- **The seven-layer frame is descriptive, not an ownership model**, and "L3 Memory" bundles
+  curated knowledge, a derived service graph and operational state. True, and it stays:
+  the frame is a learning map, and the ownership that matters is specified per milestone.
+- **No personas, no multi-tenancy, no release/canary strategy, no jobs-to-be-done.** All
+  three jurors listed these as missing from a product design document. They are correctly
+  missing from a solo learning project and are not added. The contract-shaped gaps from the
+  same lists — workflow states, the approval signal schema, MCP tool schemas, table
+  ownership, and Sentinel's own degraded behaviour — are real and land with the milestone
+  that needs them.
+
+## D-022 — Pin the OpenTelemetry demo Helm chart; confirm flags live
+**Decided by:** Claude Sonnet 5.5 (Cursor), starting M1
+**Date:** 2026-10-27
+**Verified by:** `helm search repo open-telemetry/opentelemetry-demo --versions` on this
+host returned chart **0.42.6** / app **3.1.0** as the current latest. Cluster path
+verified 2026-10-27 by Grok 4.6 (Cursor): `make cluster-up` left helm release
+`otel-demo` **deployed** on context `k3d-sentinel` (API `https://127.0.0.1:6550`);
+`GET /` and `GET /feature/` on the forwarded shop returned 200; flag names were read
+from configmap `flagd-config` and the Flagd-ui HTML and recorded in
+`OPEN_QUESTIONS.md`. The kubelet `registry-qps` extraArgs in `chaos/k3d.yaml` were
+added after this cluster existed — they are the intended fix for "pull QPS exceeded"
+on a fresh create, not the path this session used (this session `crictl pull`-ed the
+remainder).
+**Status:** active
+
+M1's shop is the Helm chart `open-telemetry/opentelemetry-demo`, not a hand-rolled
+manifest and not docker-compose. The version is an argument to `helm upgrade --install`
+in `chaos/up.ps1`. Bumping it is a deliberate commit, not a silent `helm repo update`.
+
+k3d cluster name is `sentinel`. Demo namespace is `otel-demo`, so later Sentinel RBAC
+cannot accidentally share a namespace with the target.
+
+---
+
 ## D-021 — Milestone work lands through a pull request
 **Decided by:** the user, recorded by Claude Sonnet 5.5 (Cursor)
 **Date:** 2026-10-21

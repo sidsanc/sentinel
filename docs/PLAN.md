@@ -6,7 +6,8 @@ the cloud cluster.
 v2 is kept at [PLAN-v2.md](PLAN-v2.md). v1 is at [PLAN-v1.md](PLAN-v1.md). This file is
 not retro-edited to match what was built; deviations go in
 [../OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md). Why v2 exists is D-008; why v2.1 exists is
-D-020.
+D-020. What the independent design review changed is **D-023** — read it before M1, it
+rewrote the baseline, the write verbs and the oracle's placement.
 
 | | |
 |---|---|
@@ -124,6 +125,10 @@ A fault class enters the **primary score** only if all three are true:
    deleting or pausing the injector.
 3. The no-op arm does **not** recover within the same deadline (or recovers at a
    measured, lower rate).
+4. **The blind baseline can fail it** (D-023). A class that "revert the most recent
+   change" always fixes measures nothing about an agent. At least one admitted variant per
+   class must defeat the blind revert: two flags flipped at once, a bad revision that is
+   not the newest, or a benign decoy change landing beside the harmful one.
 
 | Kind | How it is injected | Legitimate remedy | Counts as agent recovery? |
 |---|---|---|---|
@@ -136,17 +141,49 @@ A fault class enters the **primary score** only if all three are true:
 selectors.** RBAC must make that impossible. A test injects a Chaos Mesh fault and
 asserts the agent's ServiceAccount cannot `delete` or `patch` the experiment CR.
 
-Write tools, when they arrive at M6, are a closed, widened set — not v2's four verbs, and
-not "run kubectl":
+**Read** RBAC also denies the `chaos-mesh.org` API group and the chaos namespace. Chaos
+Mesh is not quiet: it creates Kubernetes Events and `chaos-daemon` shows up in pod state,
+so a read tool that can list cluster-wide Events hands the agent the answer. The leakage
+scanner is the last line of defence, not the first (D-023).
 
-- `SetFlag(name, value)` — idempotent
-- `RollbackDeployment(name, to_revision)` — declarative
-- `ScaleDeployment(name, replicas)` — declarative
-- `ApplyConfig(name, contents)` — declarative; idempotency key is a hash of the contents
+Write tools, when they arrive at M6, are a closed set of **three** verbs — not v2's four,
+and not "run kubectl". D-023 dropped the fourth and specified the mechanics of the rest,
+because "declarative" was doing more work in this plan than it could carry.
+
+- `SetFlag(name, value)` — read-modify-write of one shared flagd ConfigMap, so it takes
+  `resourceVersion` optimistic concurrency and retries on conflict. Two incidents, or the
+  injector racing the agent, otherwise lose an update silently.
+- `RollbackDeployment(name, to_revision)` — a **compare-and-set patch of the pod template**
+  to the target revision's spec. *Not* `kubectl rollout undo --to-revision`, which creates
+  a new revision on every invocation and is therefore not idempotent. Already-at-target is
+  a no-op.
+- `ScaleDeployment(name, replicas)` — declarative; already-at-replicas is a no-op.
+
+`ApplyConfig(name, contents)` is **dropped**. An open-ended verb inside a set whose only
+purpose is to be closed is a hole, not a feature. If a real fault class needs it, it comes
+back with a schema naming the exact keys it may write.
 
 No unstructured `kubectl apply`. No `Restart` as a first-class verb (restart is
 imperative; if a bounce is required it is expressed as a rollout to the same revision).
 Every write carries an idempotency key and is a no-op when replayed.
+
+**Each verb declares its preconditions and the postcondition that must be observed** — in
+the API server or in the oracle. Declarative intent and the cluster's side effects are not
+the same thing: rollout reconciliation and admission webhooks produce effects the request
+never named.
+
+### Enforcement is outside Sentinel's code, not only outside the prompt
+
+Kubernetes RBAC grants verb-on-resource. It has **no field granularity**, and "roll back to
+a named revision" is not a verb — it is a client-side patch of the pod template. So RBAC
+alone cannot express the closed set; left there, the set is enforced by Sentinel's own MCP
+server, which holds the token. That is a weaker claim than "a prompt can be summarised
+away; a ServiceAccount cannot".
+
+M6 therefore binds a **ValidatingAdmissionPolicy** (CEL) to the agent ServiceAccount,
+allowing mutations only to the pod-template image and `replicas`, and only to the flagd
+ConfigMap pinned by `resourceNames`. It is GA on the pinned k3s 1.35. This is what makes
+the enforcement claim true, and it is also what M9's OPA was there for (D-023).
 
 ### Control arms
 
@@ -156,7 +193,7 @@ Every scored suite run records three arms on the same fault draw:
 |---|---|
 | **Agent** | The system under test, with human approval auto-accepted in CI |
 | **No-op** | Alert is received; nothing is proposed or applied; wait for the oracle deadline |
-| **Non-LLM baseline** | A scripted runbook: if the injected class has a known flag or revision, apply that one action. No model. |
+| **Non-LLM baseline** | A **blind** heuristic: revert the most recent change. No model, and **not told the fault class**. It gets the same observability access the agent has and no access to `ground_truth`. |
 
 Report:
 
@@ -167,6 +204,11 @@ lift_vs_script = recovery(agent) − recovery(baseline)
 
 with Wilson 95% intervals on each rate. A high agent rate with a high no-op rate is a
 shop that heals itself, not a working operator.
+
+The baseline was a scripted runbook that applied the known remedy *for the injected
+class*. That made it an oracle upper bound rather than a baseline, and drove
+`lift_vs_script` toward zero or negative by construction — the agent could only tie or
+lose. Blinding it is what makes the second number mean anything (D-023).
 
 ---
 
@@ -224,7 +266,14 @@ imports `src/sentinel/`). The package is extracted only when a second project us
 and not before M10.
 
 **Write tools are declarative and idempotent.** Replaying an approved fix is a no-op, not
-a second mutation.
+a second mutation. Idempotence is a property of the implementation, not of the word
+"declarative" — see §2 for what each verb actually does.
+
+**One durability system, not two.** Temporal owns replay. LangGraph's own checkpointer is
+**off**: two systems persisting one flow is a bug farm. A Temporal retry re-runs the whole
+diagnosis activity, so the activity result is cached on an attempt-invariant key and the
+activity heartbeats, or every crash costs a second diagnosis and may return a different
+hypothesis (D-023).
 
 **The agent cannot see the answer key.** A separate database role owns `ground_truth`.
 Tool outputs are leakage-tested.
@@ -261,9 +310,25 @@ service is inside its SLO (error rate and p95 latency). It is independent of the
 and is the only thing allowed to say "fixed". Thresholds are written down in
 `OPEN_QUESTIONS.md` before the first scored run.
 
+**The probe runs outside the system under test's failure domain** (D-023). Probe, Sentinel
+and the demo on one k3d node means a CPU-pressure fault turns the probe red *independently
+of the injected fault*, which is a false positive the primary score cannot distinguish.
+Off-cluster, or on a reserved node. The demo's own load generator is **off**, so the
+probe's traffic is the only traffic.
+
+**The oracle only sees the checkout path**, so only flags on that path can turn it red.
+Count them before promising a fault pool: of the eighteen flags recorded in
+`OPEN_QUESTIONS.md`, the usable number is expected to be far smaller.
+
+**The recovery deadline per class is measured here, not chosen.** A hand-picked deadline
+rolls back correct-but-slow fixes — flagd ConfigMap propagation and pod restarts both take
+real time. M1 measures time-to-green for the legitimate remedy per class and sets the
+deadline from that distribution.
+
 **Control arms.** The same fault draw is runnable as agent / no-op / baseline. At M1 the
 "agent" arm is empty (there is no agent yet); the oracle plus no-op plus baseline must
-already produce three columns of numbers so M3 has a place to write.
+already produce three columns of numbers so M3 has a place to write. The baseline is the
+**blind** revert-most-recent-change heuristic of §2, not a class-aware runbook.
 
 **Ground truth.** A `ground_truth` table owned by a role the application user cannot
 `SELECT`. The injector writes it; scoring jobs use the privileged role; agent tools use
@@ -271,7 +336,17 @@ the application role.
 
 **Leakage test.** Over every tool-shaped output the injector and any stub tools produce:
 no experiment UID, no Chaos Mesh kind name, no `ground_truth` row content. The test
-grows as real tools land at M2.
+grows as real tools land at M2 — **and over retrieval results from M4** (D-023): incident
+memory built from earlier injected trials will otherwise serve "flag X, reset X" straight
+out of the dev set onto the test set.
+
+**Duplicate mutations are counted by an outside witness.** The k3d apiserver audit policy
+is enabled at M1 and the counts come from it. Sentinel's own ledger cannot see a duplicate
+created by a crash *between* the cluster write and the ledger write — which is the exact
+window M6's hundred-crash gate exists to close.
+
+**The audit log starts here, not at M6.** The evidence needed to justify a diagnosis and to
+measure leakage exists from the first tool call, not from the first write.
 
 **RCAEval.** Before any loader code: fetch the Hugging Face / Zenodo manifest and confirm
 RE2-OB and RE3-OB files exist (~120 cases, Online Boutique). Then a replay adapter from
@@ -333,7 +408,10 @@ The **state ledger** and **standing approvals** from v2 are deferred until after
   split).
 - **Gate:** You can state what retrieval bought you in accuracy points and cents.
 
-### M5 — The swarm, and proving it earns its cost · 16 hrs
+### M5 — The swarm, and proving it earns its cost · 16 hrs · **DEFERRED (D-023)**
+
+> Deferred until M3 shows a measured shortfall a swarm would fix. Both review rounds said
+> cut it; a swarm that has not been shown to be needed is cost without a claim.
 
 A supervisor and five specialists in parallel — metrics, logs, traces, Kubernetes, change
 correlation — joined by a node that ranks hypotheses with supporting and contradicting
@@ -381,7 +459,10 @@ the recovery check ticking, and a timeline rebuilt from traces.
   execute and verify.
 - **Gate:** Someone new can follow and approve a live incident without narration.
 
-### M8 — Ship it to the cloud · 20 hrs
+### M8 — Ship it to the cloud · 20 hrs · **DEFERRED past M10 (D-023)**
+
+> Unanimous across both review rounds. k3d plus Helm already carries the central claim,
+> and a nightly suite on EKS is a control plane plus nodes with no line in the budget.
 
 Terraform for the cluster (EKS by default), container registry and secrets. Helm charts for
 Sentinel, the target shop and the telemetry stack. ArgoCD for GitOps. GitHub Actions for
@@ -395,7 +476,12 @@ destroyed after. The session bill is written down.
 - **Gate:** `terraform destroy` then `make cloud-up` reproduces the environment with no
   manual step, and the bill for a demo session is written down.
 
-### M9 — Governance and inference routing · 10 hrs
+### M9 — Governance and inference routing · 10 hrs · **REDUCED, and split (D-023)**
+
+> OPA is dropped: the ValidatingAdmissionPolicy in §2 does what it was there for, at M6.
+> **Cost ceilings and log redaction move *earlier*, to land with M3** — raw telemetry
+> starts leaving for a third-party provider at M3, and redaction arriving six milestones
+> later is six milestones of egress. What is left of M9 is per-step routing, deferred.
 
 OPA over tool calls on top of RBAC, Presidio redaction, and the LiteLLM proxy (D-003 /
 D-018) with per-step model choice, fallback, caching and per-incident budgets. The audit
@@ -474,8 +560,9 @@ M10, if Apprentice or another project actually imports the code, extract it then
 7. Leakage and injection-suite results
 8. Behaviour under concurrency
 9. What it refuses to do, and how that is enforced
-10. **Business impact** — on-call minutes saved per incident (still the honest difficulty
-    in `OPEN_QUESTIONS.md`)
+10. ~~**Business impact** — on-call minutes saved per incident~~ — **removed by D-023**
+    until something measures it. It was already admitted as unsolved in
+    `OPEN_QUESTIONS.md`; carrying it as a headline number was aspirational. Nine numbers.
 
 If one is blank, that is what you build next.
 
@@ -492,7 +579,10 @@ Written here so M1 does not invent a gate after seeing the numbers.
 | How is uncertainty shown? | Wilson 95% interval on each rate. Never a bare fraction. |
 | What does 5/5 mean? | Almost nothing. Do not publish it as "100%". |
 | Dev vs test? | Frozen at M3. Tuning on test is a failed gate. |
-| What does CI run on a PR? | One injection per actionable class × agent arm (smoke). Nightly: full n, all three arms. |
+| What does CI run on a PR? | One injection per actionable class × agent arm (smoke). |
+| When does the full suite run? | **Weekly, not nightly** (D-023). 20 recoveries × 3 arms × the actionable classes, at 10–20 min per trial including reset, is tens of cluster-hours. Nightly runs smoke; the budget gate moves to the weekly run. |
+| Are trials independent? | **No, and the interval says so.** Back-to-back trials share warm pods, caches and Kafka backlog. M1 specifies reset hygiene between trials and randomised arm order. A published interval is reliability on a frozen fault set, **not** generalisation to unseen faults. |
+| What is recorded per run? | The **model version**, not just the model name. A hosted provider can change the model behind a name, which would read as a regression. |
 | When does CI fail a PR? | Smoke: oracle did not go red, leakage, audit, tests. Nightly / M10: new Wilson interval entirely below the previous point estimate, or cost above budget. |
 | Repeats? | The nightly suite is itself the repeat. Do not cherry-pick a good run. |
 
@@ -516,7 +606,7 @@ A resource budget, also written before spend starts:
 | Models | Open weights: large hosted (Groq / OpenRouter), small local (Ollama) | Cost path is real without a closed model | vLLM on a GPU node |
 | Diagnosis graph | LangGraph | Typed state, checkpoints | CrewAI, AutoGen |
 | Incident control flow | **Temporal** | One owner; survives restarts; hours-long approval waits | Restate, DBOS |
-| Data | Postgres + pgvector | One store for state, queues and vectors | Qdrant |
+| Data | Postgres + pgvector for the application; **a separate database for Temporal** | Temporal owns its own persistence schema and its own queueing. Mixing it with application migrations, vector workloads and scoring state couples blast radius and maintenance (D-023). The application does not also have queues. | Qdrant |
 | Tools | MCP python-sdk | Write once, use from any client | Composio |
 | UI | FastAPI + SSE, Next.js | Streaming and interrupts, both ends yours | Chainlit |
 | Telemetry | OpenTelemetry → Collector → Langfuse, Tempo | Self-hosted, standard; LangSmith via OTLP if wanted | Phoenix |
