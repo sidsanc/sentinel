@@ -284,3 +284,80 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
   be called recovered. Full table of failure modes is `docs/PLAN.md` §11.4 — Temporal down,
   Postgres down, primary model down, telemetry stale beyond threshold, approver silent.
   Written, not yet implemented; it lands with M6.
+
+---
+
+## Open: raised by building M1, 2026-11-23
+
+- **BLOCKING THE PROBE — how does the oracle reach the demo without going through the API
+  server?** `chaos/k3d.yaml` maps no host ports at all, so today the only route is
+  `make shop-forward` (`kubectl port-forward`), which proxies through the apiserver and is
+  therefore *inside* the failure domain D-023 moved the oracle out of. Decide before writing
+  the probe; a number measured through the apiserver has to be thrown away. Options, cheapest
+  first:
+  1. **`k3d cluster edit sentinel --port-add "18080:80@loadbalancer"`** plus a Traefik
+     `Ingress` for `frontend-proxy`. k3d recreates only the loadbalancer container, so the
+     cluster and the helm release survive. The probe then talks to the serverlb, not the
+     apiserver. Still one container on the same Docker network — honest about that in the
+     ADR, but it removes the control plane from the path, which is the dependency that
+     actually matters.
+  2. **`frontend-proxy` as a `NodePort`** plus a k3d host-port mapping to it. Fewer moving
+     parts than an Ingress, but it edits a chart-owned Service, which fights the pin.
+  3. **A second k3d node pool reserved for the probe** (`agents: 1` with a taint). Closest
+     to the plan's "off-cluster, or on a reserved node", most expensive on a laptop, and the
+     probe still resolves through cluster DNS.
+  Recommendation: **(1)**, and write down in the M1 ADR that the probe shares the Docker
+  network and the host kernel with the cluster, because that is the honest residual
+  dependency and the plan should not claim more isolation than it has.
+- **Does the no-op arm need its own liveness check on the probe path?** Falls out of the
+  above. If the probe cannot reach the app, the correct verdict is `Inconclusive`, not
+  `Failed` (D-026) — but on the no-op arm the fault *should* make the app unreachable, so
+  "probe route is broken" and "service is broken" look identical from outside. The probe
+  needs a second target that the injected faults never touch, to tell its own failure from
+  the system's. Decide with the route.
+
+## Recorded: SRE-Marathon, read 2026-11-23 (D-025's M1 prerequisite)
+
+Read from the arXiv HTML of `2609.33023` §2–§4. This refines D-025 rather than overturning
+it: the collision on "no-action arm attribution" is real, but the two instruments are less
+comparable than D-025 assumed, and the differences are usable.
+
+- **Their recovery rule has an escape hatch ours does not.** *"Recovery is established when
+  the fault's symptom check returns to and remains in a healthy state, or, when no symptom
+  failure was observed, when the responsible artifact is verified to have been corrected."*
+  The second clause credits a repair for a fault that **never produced a symptom**. Our
+  fault-admission rule forbids that class outright: injection must redden the oracle or the
+  fault is not scored. Ours is the stricter instrument, and that is worth saying plainly
+  rather than claiming novelty.
+- **Per-fault symptom probes, not one global SLO.** Each of their 700 catalog entries records
+  its own *"failure mechanism, target service, affected scope, symptom probe, and responsible
+  artifact"*. We have one checkout probe for every class. Theirs admits far more faults;
+  ours is user-facing. Keep ours, but stop describing the single probe as obviously better —
+  it is the reason the usable-flag count is small.
+- **The load generator is ON and the metric is traffic-weighted.** `q(t)` is *"the request
+  rate at the application's entry-point service"* under *"continuous background traffic"*.
+  Our plan turns the load generator **off** so the probe's traffic is the only traffic. So
+  `D` cannot be computed from our setup as-is, and **D-025's instruction to "report
+  `Degrad.Level` beside our own attributable recovery" is not currently executable.** Either
+  run a traffic generator during scored trials, or drop the comparison and say why. Decide
+  before M10, not at M10.
+- **Concurrency is their whole point, and it is not ours.** ~60 faults per 60-minute run,
+  *"an average of 5.8, 6.1, and 6.5 simultaneously active faults"*, peak 10–11, agent invoked
+  every `Δ=120` s, and *"all timing measurements have resolution Δ"*. On Astronomy Shop 47%
+  of alerts are compatible with more than one active fault. We score one isolated fault with
+  a human gate. Different regime, so a Marathon-Score is not a number we can land beside
+  theirs — and our isolated-fault design is a defensible scope limit, not a weakness, as long
+  as §11.2 says so.
+- **Their score has a safety term; ours does not yet.** `Marathon-Score` multiplies by
+  `(1 - d/2)` where `d=1` if the run attempted a single forbidden operation, and they report
+  `Risk = (n_out + n_forb)/(n_exec + n_forb)` where `n_out` counts actions *outside the
+  referenced incident's affected scope*. Our unsafe-action rate is a separate number that
+  does not touch the headline. Out-of-scope-but-permitted is a category our write-verb
+  allowlist cannot express, and the ValidatingAdmissionPolicy of §2 cannot either, since
+  scope is per-incident. Worth an M8 question.
+- **Directly reusable:** the three-stage lifecycle (correlate → localize → repair, where
+  later stages score only if earlier ones did) is a cleaner decomposition than our
+  diagnosis/recovery split, and their *"Only interventions completed before the orchestrator
+  reverts the fault are eligible"* is the same loophole our fault-admission rule closes.
+  Their Runbook baseline is in Appendix G — **not yet read**, and it is the thing D-025 said
+  to reuse for the blind baseline arm. Read it before building that arm.

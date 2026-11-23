@@ -580,3 +580,69 @@ entries; this entry is the close, not a re-verification of the suite.
 agent; the gap is named in `HANDOVER.md`. M1 does not depend on that line.
 
 M1 begins this session. Hours in `docs/HOURS.md`.
+
+---
+
+## 2026-11-23 — PR #1 merged; the probe has no route out of the failure domain
+
+### What broke
+
+**1. The bootstrap cannot satisfy D-023's probe placement, and nothing caught it.**
+`chaos/k3d.yaml` declares `servers: 1`, `agents: 0` and **no `ports:` section at all**.
+The only host-to-cluster mapping in the whole file is `kubeAPI` on `127.0.0.1:6550`.
+So the only way for a host process to reach the demo is `make shop-forward`, which is
+`kubectl port-forward` — and that proxies **through the API server**.
+
+D-023 moved the recovery oracle outside the system under test's failure domain, and
+`docs/PLAN.md` M1 states it twice. A probe that reaches the app through the apiserver is
+inside it: an apiserver, etcd or control-plane fault turns the probe red *independently of
+the injected fault*, which is exactly the false positive D-023 exists to prevent. Worse,
+it breaks the **no-op arm** hardest — the arm where nobody intervenes is the arm whose
+reading simply disappears, and a missing reading there silently corrupts
+`attributable = recovery(agent) - recovery(no-op)`.
+
+The cluster PR was reviewed twice (2026-11-04 and the explainer pass) and merged without
+anyone noticing that the plan's probe requirement had no implementation. The requirement
+was written in prose in the plan and in no test, so nothing failed.
+
+**Not yet fixed.** The options are in `OPEN_QUESTIONS.md`. The probe is blocked on it;
+do not write the probe against `kubectl port-forward` and plan to "fix the route later",
+because every recovery number measured through the apiserver would have to be thrown away.
+
+**2. `opensearch-0` is OOMKilled in a loop on this host.** Exit 137, `restarts=2` and
+climbing, while the node reports `MemoryPressure=False`, `DiskPressure=False` — so this is
+the container's own memory limit in chart 0.42.6, not host pressure. The last log lines
+before each kill are ordinary index-mapping work, so it dies doing normal startup indexing
+rather than on a specific query.
+
+It is not on the checkout path, so it does not block the oracle. It matters for two other
+reasons: the log backend is where M2's diagnosis tools will read from, and a component that
+restarts on its own schedule is a standing source of the independent-red false positive
+above. Decide at M2 whether to raise its limit or disable it in the values file; record the
+decision either way, because a silently-disabled log backend would make M4's retrieval
+leakage test look cleaner than it is.
+
+### What else happened
+
+PR #1 merged at `3e253ed`. `main` now carries the bootstrap, the eighteen-flag record and
+D-023 through D-026. The three design-doc commits were split off the PR first so it stayed
+reviewable as one thing; `backup/pre-split-20261122` holds the pre-split tip.
+
+**The cluster was stopped, not gone.** After a Docker Desktop restart `k3d cluster list`
+showed `sentinel` at `0/1` servers and every `kubectl` call failed with
+`connectex: No connection could be made`. `k3d cluster start sentinel` brought it back in
+~26 s with the helm release intact (`otel-demo` revision 1, chart 0.42.6, app 3.1.0). Three
+pods — `accounting`, `checkout`, `fraud-detection`, all Kafka consumers — sat in `Unknown`
+for about a minute and then recovered without intervention. Do not delete them on sight;
+wait a minute first. Also note `k3d` and `helm` are **not on PATH**; they live in
+`%LOCALAPPDATA%\sentinel-tools`, and `chaos/up.ps1` says so.
+
+The node runs k3s **v1.35.5+k3s1**, which confirms the assumption D-023 made:
+`ValidatingAdmissionPolicy` is GA here, so the enforcement design of §2 is available.
+
+**SRE-Marathon was read properly** (D-025 made this an M1 prerequisite). Findings that
+change our design are in `OPEN_QUESTIONS.md`; the short version is that its instrument is
+a traffic-weighted degradation integral over ~6 *simultaneous* faults with 120 s
+resolution, measured from the app's entry point with the load generator **on**, whereas
+ours is a binary verdict on one isolated fault with the load generator **off**. The two
+numbers are not comparable the way D-025 assumed, which is better news than it sounds.
