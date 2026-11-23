@@ -6,17 +6,49 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-10-27 · by Grok 4.6 (Cursor), M1 cluster bootstrap verified
+**Last updated:** 2026-11-22 · by Claude Opus 5 (Claude Code), D-023/D-024/D-025 split onto `main` and pushed
 
 ## Where we are
 
-**M0 is done.** `main` is at `1815aec` on origin. **M1 cluster bootstrap is verified
-on this machine.** First M1 PR is open: https://github.com/sidsanc/sentinel/pull/1
+**M0 is done.** `main` now carries the D-023/D-024/D-025 design amendments (doc-only,
+landed directly per rule 8). **M1 cluster bootstrap is verified on this machine** and its
+three commits are pushed to the open PR: https://github.com/sidsanc/sentinel/pull/1
 (branch `m1-cluster`, explainer in the body). Do not start M2. Do not merge until
-reviewed.
+reviewed. The flagd flag-name record lives on that branch and reaches `main` when it
+merges — do not re-derive it here.
 
 The primary score is recovery attributable to the agent on faults with a legitimate
 operator remedy (flagd + known-bad deploys), minus a no-op arm, beside a non-LLM baseline.
+
+**Read D-023 before writing any M1 code.** An independent three-vendor design review
+(2026-11-20) changed the ruler before it was built: the baseline is now blind, the write
+set is three verbs not four, enforcement needs a ValidatingAdmissionPolicy because RBAC
+has no field granularity, the oracle moves out of the cluster, and the recovery deadline
+is measured rather than chosen. `docs/PLAN.md` is amended; the unresolved items are the
+last section of `OPEN_QUESTIONS.md`.
+
+D-024 then added what D-023 had left out, at the user's instruction: `docs/PLAN.md` §11 now
+carries the users and jobs, seven numbered non-goals, six trust boundaries, what Sentinel
+does when Sentinel is broken, and versioning. The last of those found a real M6 constraint
+nobody had written down: **an incident workflow paused at approval for hours cannot have a
+new worker deployed underneath it** without non-deterministic replay. M6 owes a named test
+for that.
+
+**D-025 answered the prior-art question, and the answer stings.** `SRE-Marathon`
+(arXiv 2609.33023, Sep 2026) already does no-action-arm attribution with a non-LLM Runbook
+baseline on this same Astronomy Shop. PLAN §1's novelty claim was false and is rewritten.
+Its published result matters more than the collision: **a rule-based Runbook scores 33.5
+where the best pure LLM agent scores 25.9.** Expect `lift_vs_script` at or below zero and
+design for it.
+
+What survives: nothing gates a *rollback* on an independent probe (2 of 23 OSS projects
+verify at all, none acts on it); enforcement that survives a stolen token; no benchmark
+measures a human-gated operator; and a difference of binary recovery rates with Wilson
+intervals, where the published numbers carry none.
+
+**Next action:** before writing the probe, spike **Argo Rollouts `AnalysisTemplate`** — it
+already does probe-decides-then-reverts and may replace a hand-rolled oracle (see
+`OPEN_QUESTIONS.md`). Then M1's injector, oracle and blind baseline per D-023.
 
 ## What runs
 

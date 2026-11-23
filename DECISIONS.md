@@ -22,6 +22,404 @@ Format:
 
 ---
 
+## D-025 — The novelty claim was wrong. Here is what survives.
+**Decided by:** Claude Opus 5 (Claude Code), on the user's instruction to scan for similar
+projects   **Date:** 2026-11-20
+**Verified by:** **PARTLY VERIFIED BY DIRECT FETCH.** Three papers were fetched and quoted
+in this session — SRE-Marathon, TriFleetRCA, MicroRemed — and those claims are marked
+**[read]**. Everything else comes from research agents reporting quotes and repo paths they
+say they read, marked **[agent]**: leads, not citations, until opened. Nothing was run.
+**Status:** active — supersedes the *Prior art* paragraph of `docs/PLAN.md` §1 and kills
+the "read neither before M5" rule
+
+The plan said: *"Neither centres verified recovery attributable to the agent, which is the
+reason this plan exists."* **That sentence is false**, and it was written under a rule that
+deferred reading the field until M5. The rule produced exactly the error it was warned
+about. Three parallel scans — research benchmarks, open-source repos, methodology and
+commercial — found the following.
+
+### The collision — SRE-Marathon **[read]**
+
+`arXiv:2609.33023` — "SRE-Marathon: A Continuous, Change-Driven Benchmark for Autonomous
+Site Reliability Agents". Tian, Bai, He, Chong, Gao, Li, Jacobsen (U. Toronto; Gao at
+HKUST). Submitted **26 Sep 2026** — two months before this entry.
+
+- Runs on *"the 20-service OpenTelemetry Demo Astronomy Shop"* — this project's app, Helm
+  chart 0.40.10 (this project pins 0.42.6). Plus Online Boutique and Train Ticket, live
+  Kind cluster.
+- **A no-action control arm**, same fault-schedule seed.
+  `Degrad.Level = D_agent / D_no-action`, `D = ∫ min{1, e(t)+ℓ(t)} · q(t) dt`
+  (e = failed-request fraction, ℓ = fraction slower than 2.5 s, q = entry-point request
+  rate). Above 100% means the agent hurt users more than doing nothing.
+- **A non-LLM rule-based "Runbook" baseline.**
+- Deterministic verification: *"Because all metrics are derived from recorded system
+  evidence rather than a model judge"*; *"Recovery is established when the fault's symptom
+  check returns to and remains in a healthy state"*.
+- Change-driven faults shipped through the release pipeline — this project's known-bad
+  revision class. And it closes the same loophole: only interventions completed before the
+  orchestrator reverts the fault count as repairs.
+
+**Its headline result is the one to internalise:**
+
+| Method | Marathon-Score (of 100) |
+|---|---|
+| Keep-agent — rule engine + **one** LLM call | **41.3** (best of ten) |
+| **Runbook — no model at all** | **33.5** |
+| Orbit + GPT-5.6 Luna — best *pure* LLM agent | 25.9 |
+| ReAct + Kimi K2.5 | 25.4 |
+
+A rule-based script beats every pure LLM agent on this project's own application. Both
+D-023 review rounds predicted `lift_vs_script ≈ 0`; this is published evidence, not a
+hunch. **Plan for it: the agent arm is not expected to beat the scripted arm on recovery
+rate alone.**
+
+### The rest of the research field
+
+**[read]** `arXiv:2609.23766` TriFleetRCA (IIT Jodhpur, 20 Sep 2026) — *"Hit rate carries a
+95% Wilson interval."* Wilson intervals already appear in Kubernetes AIOps. But it scores
+root-cause hit rate, not recovery; no control arms, only pipeline ablations; podinfo on
+k3d; 100 analyses, n=20 per cell.
+
+**[read]** `arXiv:2511.01166` MicroRemed (3 Nov 2025) — Chaos Mesh injection, LLM emits an
+Ansible playbook, **executed automatically with no human approval step**; *"the benchmark
+verifies success by assessing whether the system has been fully recovered to its normal
+operational state."* No no-op arm, no non-LLM baseline — both comparators are LLM-based.
+*A previously reported "Status Verification module" and "100% verification accuracy" could
+not be found in the abstract or README. Do not repeat those.*
+
+**[agent]** AIOpsLab (Microsoft, `arXiv:2501.06706`) scores **Mitigation** as one of four
+task types; oracle is pod health plus a per-problem state assertion with a settle window.
+Its repo reportedly now has `astronomy_shop.py` and injects through the `flagd-config`
+ConfigMap — **this project's exact injection mechanism** — but mitigation variants exist
+for only ~10 problem families, mostly not the flagd ones. ITBench (IBM,
+`arXiv:2502.05352`) scores `% Resolved` on `opentelemetry-demo` in namespace `otel-demo`
+via Prometheus alert clearance; GPT-4o 24.79%, and the repo README now says *"all evaluated
+models score below 50%"*. Neither has a control arm. Incident-Arena (`arXiv:2610.00648`)
+has a do-nothing control at 0.0 in an appendix, a scripted reference fix as a solvability
+oracle, LLM-free verifiers and 95% bootstrap CIs. SREGym (`arXiv:2605.07161`) has the
+Astronomy Shop and a mitigation stage, but its README documents a `--judge-model`, so
+judging defaults to an LLM.
+
+### The open-source field — 23 projects examined **[agent]**
+
+The crowding is all on diagnosis. **Two of twenty-three verify recovery after applying a
+fix. Zero gate a rollback on that verification.**
+
+- **HolmesGPT** (CNCF sandbox, 3,949 stars) is the project Sentinel will be compared to.
+  Its remediation toolset acts under a scoped ClusterRole with an approval gate — but the
+  mutating tool is `run_kubectl_command`, documented as the *"catch-all for everything not
+  pre-approved: all mutations, arbitrary exec, non-allowlisted images"*,
+  `allowArbitraryKubectlCommands` defaults to `true`, and crucially the docs admit
+  **"the approval is enforced by Holmes, not by the server"** — so a token holder bypasses
+  it. **That is precisely the defect D-023 found in this project's own RBAC**, in the
+  incumbent, admitted in its own documentation. Zero post-action verification; its 150+
+  evals grade investigation text against expected strings via an LLM classifier.
+- **kubernaut** (37 stars) has the one piece nobody else has: an Effectiveness Monitor
+  documented as **"zero AI/LLM calls"**, checking alert resolution, pod health, a SHA-256
+  `.spec` hash drift and optional Prometheus pre/post comparison after a 5-minute
+  stabilisation window. **But it emits a weighted score, not a gate** — no rollback, no
+  escalation on failure, approval optional. One author, rc-only releases.
+- **pagerless** (0 stars, created four days ago) is a parallel invention of this skeleton:
+  *"the tool name never comes from model output"*, *"A decision binds to the hash the human
+  saw"*, and *"the rollout, the GitOps sync, new restarts, and the triggering alert are
+  checked by code"*. But its actuator is a pull request someone merges, and verification
+  *records* recovery rather than acting on it. No rollback.
+- **k8s4claw** (11 stars) is this project's write path almost verbatim: *"keeps the LLM out
+  of the cluster's write path"*, *"The agent's ServiceAccount cannot patch workload
+  objects"*, LLM may only submit an `ops-intent` annotation, a Go reconciler validates it
+  against a five-action allowlist and is the only component that mutates. **No post-fix
+  verification of any kind.**
+- **NudgeBee** (523 stars) is the only one building on **Temporal** — durable runbooks with
+  approval gates, and no verification.
+- **The verify-then-rollback loop already exists, without an LLM.** Argo Rollouts
+  `AnalysisTemplate`/`AnalysisRun` (3,626 stars) and Flagger (5,436) run exactly this
+  project's independent probe, with `successCondition`/`failureCondition`, and **failure
+  automatically aborts and reverts** while `Inconclusive` pauses for a human. This is
+  mature, battle-tested prior art for the oracle-and-rollback half — and directly reusable
+  rather than competing.
+- **An approval gate is no longer a differentiator.** HolmesGPT, NudgeBee, Mezmo AURA,
+  ongrid, srelens, k8s4claw and pagerless all have one. A *closed declarative verb set* is
+  rarer — only srelens, k8s4claw, the K8sGPT Operator (one failure mode) and kubemend
+  (Helm values only) constrain the action space; everything popular ships arbitrary
+  kubectl or bash behind a confirm prompt.
+- Only **kubemend** publishes a reproducible pass rate (29/30, 97%), and it measures patch
+  validity, not service recovery.
+
+**[agent]** Two unpublished GitHub projects already have the full three-arm design:
+`RoopanshuSD/cloud-remediation-agent` enforces *"a task is valid only if the oracle scores
+1 and a no-op agent scores 0"*; `Dhruv-Sharma29/reliable-operations-agent` runs a no-op
+responder plus a `noop-wait` variant that **caught a fault which healed itself**, scores a
+scripted runbook 30/30, verifies through an independent probe where *"the responder's own
+claims are never used for scoring"*, and reports that **in 9 of 60 LLM cases an action
+reported success while the service was still broken.** Convergent evolution. Cite them.
+
+**[agent]** Commercially: across ~16 vendors and three hyperscalers, **not one publishes a
+verified recovery rate, and not one publishes any counterfactual.** Netflix ChAP has a
+control arm but it **controls the fault, not the remediator**. Waymo publishes a difference
+with 95% CIs against a *reconstructed* population benchmark; this project's counterfactual
+is executable, which is methodologically stronger.
+
+### Dead, and removed from the plan
+
+1. ~~"Nobody centres verified recovery attributable to the agent."~~ SRE-Marathon does.
+2. ~~"No LLM judge in the metric" as a differentiator.~~ Already standard here.
+3. ~~Wilson intervals as novel for this field.~~ TriFleetRCA, for RCA hit rate.
+4. ~~The three-arm design as an invention.~~ SRE-Marathon has no-action plus a rule-based
+   Runbook; two GitHub projects have all three arms.
+5. ~~The human approval gate as a differentiator.~~ Table stakes in open source now.
+
+### Alive — the repositioned claim
+
+1. **Nothing gates a rollback on an independent probe's verdict.** Two of 23 open-source
+   projects verify recovery after acting; none acts on the result. kubernaut scores it;
+   pagerless records it. The verify-then-revert loop is mature *only* in non-LLM
+   progressive delivery (Argo Rollouts, Flagger), where the thing being judged is a canary,
+   not an agent's diagnosis. **Wiring an LLM's proposed remediation into that gate is the
+   unoccupied space.** This is M6, and it is now the differentiator in fact, not just in
+   the plan's own description of itself.
+2. **Enforcement that survives a stolen token.** HolmesGPT's docs concede its approval is
+   enforced by the agent, not the cluster. k8s4claw does it properly with a reconciler;
+   nobody does it with admission control. D-023's ValidatingAdmissionPolicy makes this a
+   concrete, checkable claim against a 4,000-star incumbent.
+3. **No benchmark measures a human-gated operator.** Every benchmark found is fully
+   autonomous, while every shipped product gates on a human. The industry measures a thing
+   it does not ship. Sentinel measures the thing it ships.
+4. **A difference of binary verified-recovery proportions with Wilson intervals and a
+   pre-registered repeat count.** SRE-Marathon reports a ratio of continuous degradation
+   integrals with **no intervals at all**, three runs, and a disclosed seed spread of
+   7.3–20.1 on a 100-point scale. The statistical discipline in §8 is a genuine
+   contribution against these specific papers.
+5. **A user-facing SLO probe as the oracle.** AIOpsLab uses pod health, ITBench uses alert
+   clearance, kubernaut uses pod health plus spec drift. A synthetic checkout transaction
+   is a more honest signal than any of them.
+
+### Consequences
+
+- **"Read neither before M5" is dead.** Reading prior art before M1 closes is a
+  prerequisite. SRE-Marathon's fault taxonomy and Runbook are directly reusable as D-023's
+  blind baseline.
+- **Evaluate Argo Rollouts `AnalysisTemplate` before hand-rolling the oracle and the
+  rollback trigger** (M1/M6). It already does probe-decides-then-reverts. Reusing it is
+  cheaper than writing it and strengthens the claim, because the novelty is the LLM
+  proposal entering that gate, not the gate.
+- Report `Degrad.Level` alongside attributable recovery so the numbers are comparable to a
+  published leaderboard. Measure against ITBench and SREGym for external credibility.
+- The M10 ADR becomes a positioning document against named work, not a greenfield claim.
+- Unverified and worth an hour each, tracked in `OPEN_QUESTIONS.md`: whether ITBench's
+  resolution check is harness-side or agent-side; whether AIOpsLab's astronomy-shop
+  problems have mitigation variants; whether kubernaut's Effectiveness Monitor ships.
+
+## D-024 — The product layer goes in: users, non-goals, trust boundaries, versioning
+**Decided by:** the user, overruling the drafting agent   **Date:** 2026-11-20
+**Verified by:** NOT VERIFIED — plan change only. One claim inside it is a property of
+Temporal, not of this repo, and is marked as needing a test at M6.
+**Status:** active — supersedes the "deliberately not changed" clause of D-023. The rest
+of D-023 stands.
+
+D-023 declined to add personas, tenancy and a release strategy, on the grounds that all
+three jurors listed them because they had been asked a product-doc question, and that a
+solo learning project should not pad its plan to satisfy a rubric. The user rejected that
+reasoning and asked for them. They are now §11 of `docs/PLAN.md`.
+
+The user was right, and the drafting agent's reasoning was wrong in a specific way worth
+recording, because it is a failure mode an agent will repeat:
+
+1. **It bundled three unlike things under one dismissal.** "Personas, multi-tenancy and
+   release strategy" are not one category. Two of them turned out to be load-bearing.
+2. **It missed a hard technical constraint by filing it under product paperwork.**
+   "Release strategy" for this system means **Temporal workflow versioning**, and an
+   incident workflow in this design sits paused at human approval for *hours*. Deploying a
+   worker underneath an in-flight workflow replays its history against new code; if the
+   shape changed, the replay is non-deterministic and the incident corrupts. That is a
+   constraint on M6's design, and nothing in the plan mentioned it. Finding it required
+   writing the section the agent argued against writing.
+3. **Non-goals are cheap and load-bearing in a long plan.** Seven of them now exist, and
+   §11.2 is the thing a future milestone has to argue against. The plan had eleven
+   milestones and no written list of what it refuses to become.
+
+What went in, and why each earns its place rather than filling a template:
+
+- **§11.1 users and jobs.** Primary user is the on-call engineer on a small team; the
+  secondary user is the engineer deciding whether to trust an AI operator at all, which is
+  who the README's numbers are actually written for. That second reader is the reason the
+  control arms exist, and naming them changes what the README leads with.
+- **§11.2 seven numbered non-goals**, including "not autonomous" (CI auto-accept is a test
+  harness, not a product mode) and "not a diagnosis-accuracy project" (RCAEval is
+  secondary; naming the cause without fixing it does not meet the claim).
+- **§11.3 six trust boundaries, tabulated.** This is the section that pays for itself: the
+  RBAC shape and the admission policy of §2 are now *derivable* from B1–B3 rather than
+  asserted. B4 (the model provider is an untrusted sink) and B5 (telemetry is an
+  attacker-controlled source) were both already true and both unwritten.
+  **Tenancy is deferred as a feature and settled as a schema decision:** incident and audit
+  tables carry a `target` key from the first migration, constant for now, because adding a
+  discriminator to an append-only audit log later is a migration no one wants to write. One
+  column now, the feature never or after M10.
+- **§11.4 what Sentinel does when Sentinel is broken.** Default: **escalate and stop.**
+  Most importantly it degrades *closed* — if the oracle is unreachable, nothing may be
+  called recovered, because that is the central claim. This **resolves** the open question
+  "What does Sentinel do when Sentinel is down?" raised by D-023's review and recorded in
+  `OPEN_QUESTIONS.md`.
+- **§11.5 versioning.** The rule is that an in-flight incident completes on the code it
+  started with, via worker build IDs or `patched` guards. **M6 carries a named test:** start
+  an incident, pause at approval, deploy a changed worker, approve, and it must complete —
+  break-verified by making a non-deterministic change and watching the test fail. Write-verb
+  schemas are versioned too, and an idempotency key is honoured only for the same verb
+  version, because a replay across a schema change is a new write, not a no-op.
+  Sentinel's own release gets no canary: there is one deployment and no second population,
+  so a canary would be theatre. The gate is smoke-then-weekly-no-regression instead.
+- **§11.6** records which contracts deliberately land later and with which milestone's
+  gate, so "not written yet" is distinguishable from "forgotten".
+
+Still not added, and this time with a reason that survives the above: nothing about
+multi-cluster operation, and no canary or staged-rollout machinery. Both are features of a
+second deployment that does not exist. §11.3 says what would change if one ever did.
+
+## D-023 — The ruler, hardened: what the design review changed
+**Decided by:** the user, authorising the changes; Claude Opus 5 (Claude Code) running the
+review and drafting   **Date:** 2026-11-20
+**Verified by:** NOT VERIFIED — plan change only, no code changed. Two factual claims
+inside it *were* checked against Kubernetes semantics and are marked below; everything
+else is a design decision awaiting implementation at M1/M6.
+**Status:** active — amends D-020 and D-022 (v2.1 stays the plan of record; this is v2.1's
+second amendment, not a v3)
+**Partly superseded:** the "What was raised and deliberately not changed" clause below was
+overruled by the user; see **D-024**. Changes 1-22 stand.
+
+An independent design review was run over the plan: three jurors on separate vendors
+(OpenAI Codex `gpt-5.6-terra`, Groq `gpt-oss-120b` open-weights, Anthropic Claude Opus),
+same brief, no cross-talk, in two rounds — round one on the metric and scope, round two on
+architecture, feasibility and completeness. All three rounds-two verdicts were
+**SOLID BUT INCOMPLETE**. Full briefs and verdicts were session artifacts, not committed;
+the findings that survived are below.
+
+**The Claude juror shares this file's drafting model and is therefore a correlated voice,
+not independent corroboration.** It produced the most specific findings. Two of them were
+checkable and were checked; the rest are recorded as design changes on their merits.
+
+### What the review confirmed, and must not be traded away
+
+Unanimous, and the reason the plan survives the review intact in shape: the oracle-first
+admission rule for a fault class, enforcement that lives outside the model, and the
+statistical rules fixed before any number exists. No amendment below weakens these three.
+
+### Changed — the write path
+
+1. **RBAC alone does not enforce the closed verb set. Verified: it cannot.** Kubernetes
+   RBAC grants verb-on-resource (`patch deployments`, `update configmaps`); it has no
+   field granularity, and "roll back to a named revision" is not a verb — it is a
+   client-side patch of the pod template. As written, the closed set was enforced by
+   Sentinel's own MCP server code, which holds the token, so the claim "a prompt can be
+   summarised away; a ServiceAccount cannot" was weaker than the plan stated. M6 adds a
+   **ValidatingAdmissionPolicy** (CEL) bound to the agent ServiceAccount, allowing changes
+   only to the pod-template image and `replicas`, and to the flagd ConfigMap pinned by
+   `resourceNames`. This is enforcement outside Sentinel's code, which is what the rule
+   always meant. It is GA on the pinned k3s 1.35.
+2. **`RollbackDeployment` is not idempotent as specified. Verified.**
+   `kubectl rollout undo --to-revision` creates a *new* revision on every invocation, so a
+   replay mutates. It is re-specified as a compare-and-set patch of the pod template to the
+   target revision's spec: already-at-target is a no-op.
+3. **`SetFlag` is a read-modify-write of one shared ConfigMap.** Concurrent incidents — or
+   the injector racing the agent — lose updates. It takes `resourceVersion` optimistic
+   concurrency and retries on conflict.
+4. **`ApplyConfig` is dropped from the M6 verb set.** An open-ended verb inside a set whose
+   whole purpose is to be closed. If a real fault class needs it, it returns with a schema
+   naming the exact keys it may write. Three verbs at M6.
+5. **Declarative intent is not the same as the cluster's side effects.** Each verb records
+   its preconditions and the postcondition the oracle or the API server must show. Rollout
+   reconciliation and admission webhooks can produce effects the request did not name.
+
+### Changed — the ruler (M1)
+
+6. **The baseline is no longer told the fault class.** It was a scripted runbook that
+   applied "the known flag or revision" for the injected class — which made it an oracle
+   upper bound, not a baseline, and drove `lift_vs_script` toward zero or negative by
+   construction. It becomes a **blind heuristic: revert the most recent change**, with the
+   same observability access the agent has and no access to `ground_truth`.
+7. **A fault class is admitted to the primary score only if the blind baseline can fail
+   it.** New hard cases are required: two flags flipped at once, a bad revision that is not
+   the newest, a benign decoy change landing beside the harmful one. A class the blind
+   revert always fixes measures nothing about an agent.
+8. **The oracle moves out of the system-under-test's failure domain.** Probe, Sentinel and
+   the demo on one k3d node means CPU-pressure faults can turn the probe red independently
+   of the injected fault. The probe runs off-cluster, or on a reserved node. The demo's own
+   load generator is turned off so the probe's traffic is the only traffic.
+9. **The recovery deadline per fault class is measured at M1, not chosen.** A deadline
+   picked by hand will roll back correct-but-slow fixes — flagd ConfigMap propagation and
+   pod restarts both take real time. M1 measures time-to-green for the legitimate remedy
+   per class and sets the deadline from that distribution.
+10. **Duplicate mutations are counted by an outside witness.** The k3d apiserver audit
+    policy is enabled and mutation counts come from it. Sentinel's own append-only ledger
+    cannot see a duplicate created by a crash between the cluster write and the ledger
+    write — which is the exact window the M6 gate is about.
+11. **The audit log starts at M1/M2, not M6.** The evidence needed to justify a diagnosis
+    and to measure leakage exists from the first tool call, not from the first write.
+
+### Changed — state, durability and statistics
+
+12. **Temporal gets its own database.** "Postgres + pgvector, one store for state, queues
+    and vectors" was wrong: Temporal owns its persistence schema, and mixing it with
+    application migrations, vector workloads and scoring state couples blast radius and
+    maintenance. Separate database (same server is fine locally). Temporal owns queueing;
+    the application does not also have queues.
+13. **Temporal is the only durability system.** LangGraph's own checkpointer is turned off.
+    A Temporal retry re-runs the whole diagnosis activity — double cost and possibly a
+    different hypothesis — so the activity result is cached on an attempt-invariant key and
+    the activity heartbeats.
+14. **The nightly full suite is not nightly.** 20 recoveries x 3 arms x the actionable
+    classes, at ten to twenty minutes per trial including reset, is tens of cluster-hours.
+    Nightly runs the smoke suite; the full-n suite runs weekly, and the budget gate moves
+    with it.
+15. **Trials are not iid, and the intervals say so.** Back-to-back trials on one cluster
+    share warm pods, caches and Kafka backlog. M1 specifies reset hygiene between trials
+    and randomised arm order, and the published interval is stated for what it is:
+    reliability on a frozen fault set, not generalisation to unseen faults.
+16. **The model version behind every run is recorded.** A hosted provider can change the
+    model behind a name, which would read as a regression in the weekly gate.
+17. **Cost ceilings and log redaction move before M3, not M9.** Raw telemetry starts
+    leaving for a third-party provider at M3; redaction arriving at M9 is six milestones of
+    egress. Per-run budget ceilings land with the first agent, not with the governance
+    milestone.
+
+### Changed — memory and leakage
+
+18. **Retrieval is in scope for the leakage scanner.** Incident memory and postmortems
+    built from earlier injected trials will retrieve "flag X, reset X" on the test set.
+    The scanner reads retrieval results, not only tool outputs, and memory contents are
+    controlled by the frozen dev/test split or reset per trial. Without this, M4 onward
+    silently invalidates the primary score.
+19. **Recorded, not solved: the models have seen this demo.** The OpenTelemetry demo's
+    flag names and service topology are near-certainly in pretraining data, so diagnosis
+    may be recall rather than reasoning. Nothing in the current design distinguishes them.
+    Tracked in `OPEN_QUESTIONS.md`; a flag-renaming experiment is the cheapest probe.
+
+### Changed — scope and prior art
+
+20. **Prior art is read before M1 closes, not before M5.** Specifically **AIOpsLab**
+    (Microsoft) and **ITBench** (IBM), which the review claims already inject faults into
+    microservice demos — possibly this one — and already score mitigation. **This claim is
+    UNVERIFIED and came from the correlated juror in both rounds.** Verifying it is the
+    next action. If it holds, the novelty claim in §1 narrows and the ADR says so.
+21. **M8 (cloud: EKS, ArgoCD) and M9 (OPA, per-step routing) are deferred past M10.**
+    Unanimous across both review rounds. k3d plus Helm already carries the claim, and the
+    admission policy in change 1 does what OPA was there for. **M5 (swarm) is deferred
+    until M3 shows a measured shortfall a swarm would fix.** The console stays at
+    evidence / proposal / approve / reject / outcome.
+22. **The business-impact number (on-call minutes saved) is removed from the ten numbers**
+    until something measures it. It was already admitted as unsolved in
+    `OPEN_QUESTIONS.md`; carrying it as a headline number was aspirational.
+
+### What was raised and deliberately not changed
+
+- **The seven-layer frame is descriptive, not an ownership model**, and "L3 Memory" bundles
+  curated knowledge, a derived service graph and operational state. True, and it stays:
+  the frame is a learning map, and the ownership that matters is specified per milestone.
+- **No personas, no multi-tenancy, no release/canary strategy, no jobs-to-be-done.** All
+  three jurors listed these as missing from a product design document. They are correctly
+  missing from a solo learning project and are not added. The contract-shaped gaps from the
+  same lists — workflow states, the approval signal schema, MCP tool schemas, table
+  ownership, and Sentinel's own degraded behaviour — are real and land with the milestone
+  that needs them.
+
 ## D-022 — Pin the OpenTelemetry demo Helm chart; confirm flags live
 **Decided by:** Claude Sonnet 5.5 (Cursor), starting M1
 **Date:** 2026-10-27

@@ -241,3 +241,38 @@ Added 2026-10-12 with the v2 plan (D-008). None blocks M1.
   Apprentice, actually imports it. There is no import rule today; if the directory is
   created, add an import-linter contract in the same commit. Extraction itself is deferred
   until the proof milestone exists (D-020).
+
+---
+
+## Open: raised by the D-023 design review, 2026-11-20
+
+Two of these block a claim rather than a milestone. Recorded so M1 does not close over them.
+
+- **RESOLVED 2026-11-20 (D-025) — does prior art already do this?** Yes. The juror was
+  right and then some: **SRE-Marathon (arXiv 2609.33023)** already runs a no-action control
+  arm and a non-LLM Runbook baseline on this same Astronomy Shop, verified deterministically.
+  AIOpsLab scores mitigation and has adopted our flagd injector; ITBench scores `% Resolved`
+  on `otel-demo`. PLAN §1 is rewritten. Still open, an hour each: is ITBench's resolution
+  check harness-side or agent-side? Do AIOpsLab's astronomy-shop problems have mitigation
+  variants, or only detection and localization? Does kubernaut's zero-LLM Effectiveness
+  Monitor actually ship in a build?
+- **Should the oracle and rollback trigger be Argo Rollouts `AnalysisTemplate` rather than
+  hand-rolled? (M1, decide before writing the probe.)** Argo Rollouts and Flagger already
+  implement probe-decides-then-automatically-reverts, with `Inconclusive` pausing for a
+  human. Reusing it is less code and a stronger claim, since the novelty is an LLM proposal
+  entering that gate, not the gate. Against: it is built around canary rollouts, so a flag
+  fault may not fit its model. Spike it before building the probe.
+- **The models have already seen this demo. (No fix known; probe is cheap.)** The OTel
+  demo's flag names and service topology are near-certainly in pretraining data, so a
+  correct diagnosis may be recall rather than reasoning, and nothing in the current design
+  tells those apart. Cheapest probe: rename the flags to opaque identifiers in a variant
+  run and compare diagnosis accuracy. If it collapses, the score was measuring memory.
+- **How many flags can the oracle actually see? (M1, measure it.)** The probe drives
+  synthetic *checkout* traffic, so only flags on the checkout path can turn it red. Of the
+  eighteen recorded above, the usable count is expected to be far smaller. Measure it before
+  promising a fault pool, because n per class depends on it.
+- **RESOLVED 2026-11-20 (D-024) — What does Sentinel do when Sentinel is down?** It
+  escalates and stops, and it degrades *closed*: if the oracle is unreachable, nothing may
+  be called recovered. Full table of failure modes is `docs/PLAN.md` §11.4 — Temporal down,
+  Postgres down, primary model down, telemetry stale beyond threshold, approver silent.
+  Written, not yet implemented; it lands with M6.
