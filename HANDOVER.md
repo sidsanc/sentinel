@@ -6,16 +6,15 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-11-22 · by Claude Opus 5 (Claude Code), D-023–D-025 pushed, D-026 decided
+**Last updated:** 2026-11-23 · by Claude Opus 5 (Claude Code), PR #1 merged; M1's gate is next
 
 ## Where we are
 
-**M0 is done.** `main` now carries the D-023/D-024/D-025 design amendments (doc-only,
-landed directly per rule 8). **M1 cluster bootstrap is verified on this machine** and its
-three commits are pushed to the open PR: https://github.com/sidsanc/sentinel/pull/1
-(branch `m1-cluster`, explainer in the body). Do not start M2. Do not merge until
-reviewed. The flagd flag-name record lives on that branch and reaches `main` when it
-merges — do not re-derive it here.
+**M0 is done. M1's cluster bootstrap is done and merged** — PR #1 landed at `3e253ed` on
+2026-11-23. `main` now carries the bootstrap (`chaos/`, the cluster Makefile targets, the
+pinned chart), the eighteen-flag record, and design decisions D-023 through D-026.
+**M1 itself is not done:** the ruler — injector, oracle, control arms — is unbuilt. That is
+the next work, and it is what M1's gate measures. Do not start M2.
 
 The primary score is recovery attributable to the agent on faults with a legitimate
 operator remedy (flagd + known-bad deploys), minus a no-op arm, beside a non-LLM baseline.
@@ -96,9 +95,12 @@ names are in `OPEN_QUESTIONS.md`. A `make shop-forward` may still be running.
 
 ## In progress
 
-**M1, first PR open.** Cluster bootstrap only. Later M1 PRs: Chaos Mesh (infra only), SLO
-oracle, no-op/baseline arms, `ground_truth` role + down-migration, leakage scanner,
-RCAEval manifest then adapter. Hours in `docs/HOURS.md`.
+**M1, bootstrap merged, the ruler unbuilt.** Remaining M1 PRs, each its own: the fault
+injector; the SLO oracle (outside the cluster, three-valued per D-026); the no-op and
+**blind** baseline arms (D-023); `ground_truth` role + down-migration; the leakage scanner
+(including retrieval); the apiserver audit policy as an outside witness; measured
+per-class recovery deadlines with sample and tolerated-failure counts (D-026); Chaos Mesh
+(infra only, never scored); RCAEval manifest then adapter. Hours in `docs/HOURS.md`.
 **From M1, major work goes through PRs** (D-021). Each PR gets an explainer pass in
 the body.
 
@@ -107,7 +109,12 @@ the body.
 - **`SPEC.md` still needs one line**, and it is "never edited by a coding agent": under
   *Failure scenarios*, add *model failure then retry → the retry is investigated, not
   deduplicated*. M0 is closed with this named gap.
-- **Review and merge [PR #1](https://github.com/sidsanc/sentinel/pull/1)** (cluster bootstrap).
+- **The profile claims "Sentinel — 65% top-3 on RCAEval".** That number does not exist
+  yet and no run has produced it. It violates CONSTRAINTS #1 and should come out until a
+  scored run exists.
+- **`.gitattributes` (`* text=auto eol=lf`) is still unapplied**, so git warns on every
+  commit. Adding it renormalizes every file in one commit — a deliberate choice to make,
+  not to slip into another change.
 
 ## Next
 
