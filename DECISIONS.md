@@ -22,6 +22,107 @@ Format:
 
 ---
 
+## D-026 — Argo Rollouts supplies the probe's vocabulary, not the oracle
+**Decided by:** Claude Opus 5 (Claude Code), resolving the question D-025 raised
+**Date:** 2026-11-22
+**Verified by:** **SOURCE-VERIFIED, NOT RUN.** Read from `argoproj/argo-rollouts` at
+`master`: `analysis/controller.go`, `metricproviders/` and `metricproviders/job/job.go`.
+The documentation was checked first and does not answer the question either way, so this
+follows CONSTRAINTS #2 and reads the implementation. **Nothing was installed and no
+`AnalysisRun` was ever applied to a cluster.** Treat the standalone-reconcile claim as
+read-from-source until M1 applies one.
+**Status:** active — resolves the `OPEN_QUESTIONS.md` item "should the oracle and rollback
+trigger be Argo Rollouts `AnalysisTemplate` rather than hand-rolled?". The answer is **no
+to both**, and the reason is more useful than the answer.
+
+D-025 said reusing Argo Rollouts would be cheaper than writing the oracle and would
+strengthen the claim, because the novelty is the LLM proposal entering the gate rather
+than the gate itself. That was the right question. The spike says don't.
+
+### What the docs do not say, and the source does
+
+The documentation describes an `AnalysisRun` only as something a `Rollout` or an
+`Experiment` creates, which made the design look impossible. The source says otherwise.
+`analysis/controller.go` watches `AnalysisRun` objects directly and its `syncHandler`
+resolves one by namespace/name and calls `reconcileAnalysisRun(run)` with **no owner
+reference check of any kind**. A bare `AnalysisRun` applied to the cluster is reconciled
+and its `.status.phase` is persisted. A standalone, Rollout-free probe is therefore
+supported in fact and undocumented.
+
+Providers are a closed set in the controller (`cloudwatch datadog graphite influxdb job
+kayenta mocks newrelic plugin prometheus skywalking wavefront webmetric`); new ones must
+be plugins. Three of those would have fit: `prometheus`, `webmetric` (URL plus a
+`jsonPath` assertion) and `job`, which runs an arbitrary Kubernetes Job and maps
+`batchv1.JobComplete` to `Successful` and `JobFailed` to `Failed` — i.e. the container's
+exit code, inside `backoffLimit`.
+
+So the thing D-025 hoped for does exist. It still must not be the oracle.
+
+### Why not the oracle — it sits in the failure domain D-023 removed it from
+
+D-023's amendment moved the SLO probe **outside the cluster** precisely so that the
+instrument does not fail together with the thing it measures. The `AnalysisRun`
+controller is a Deployment in the cluster, and `webmetric` and `job` both run from inside
+it: the Job provider schedules a pod on the same nodes, through the same scheduler, on the
+same network. An apiserver, CNI, scheduler or node-pressure fault takes out the measurement
+and the subject at once, and the arm that most needs a trustworthy reading — the no-op arm,
+where nobody is intervening — is the arm whose reading goes missing.
+
+It also degrades *open*, which §11.4 forbids: a probe that cannot run returns no
+measurement, and the plan requires that an unreachable oracle mean "not recovered", never
+"unknown, call it fine".
+
+### Why not the rollback trigger — the abort is a property of the Rollout, not the run
+
+The automatic revert is the one feature worth importing, and it is the one that does not
+transfer. On a `Failed` verdict the `Rollout` controller aborts and returns the canary
+weight to zero; the `AnalysisRun` reconcile path itself takes **no action at all** — it
+writes a phase and stops. To get the revert, every remediation would have to be modelled
+as a `Rollout` with a traffic split, which is wrong for two of the three write verbs:
+`SetFlag` edits a ConfigMap that no Rollout owns, and `ScaleDeployment` changes no pod
+template. Only `RollbackDeployment` even resembles a progressive-delivery step.
+
+### What is taken instead
+
+Not the code — the vocabulary and two pieces of discipline, which the plan had not written
+down:
+
+1. **Three-valued verdicts, not a boolean.** `Successful` / `Failed` / `Inconclusive`,
+   where **`Inconclusive` pauses and asks a human** rather than guessing. Sentinel's oracle
+   had two outcomes; a missing or unparseable measurement was undefined. It is now
+   `Inconclusive`, and §11.4's degrade-closed rule applies to it: inconclusive is not
+   recovered.
+2. **A verdict is several measurements, not one sample.** Argo's `failureLimit` and
+   `consecutiveErrorLimit` separate "one scrape failed" from "the service is broken".
+   M1's measured recovery deadline must therefore specify a sample count and an allowed
+   failure count, not just a duration.
+3. **The provider/measurement seam.** Keeping the thing that takes a measurement separate
+   from the thing that judges it is why Argo can swap Prometheus for an HTTP probe. The
+   oracle should have the same seam so the checkout probe and a Prometheus corroboration
+   are two providers behind one verdict.
+
+### What it does to the novelty claim
+
+It sharpens D-025's surviving claim 1 rather than weakening it. Argo Rollouts proves both
+halves exist in production — an LLM-free probe that decides, and a gate that reverts on its
+verdict — and proves they are **welded to a canary deployment**. The verdict cannot gate
+anything but a traffic shift, and the probe cannot be asked about an operator's action. The
+unoccupied space is exactly the join: an independent probe's verdict gating the revert of a
+*remediation a model proposed and a human approved*. Cite Argo as the mature precedent for
+the mechanism and the evidence that nobody has pointed it at an agent.
+
+### Consequences
+
+- **M1 writes its own probe, outside the cluster, in the three-valued vocabulary.** Do not
+  add Argo Rollouts to the cluster, and do not model remediations as `Rollout` resources.
+- The recovery deadline of D-023 gains a sample count and a tolerated-failure count.
+- `Inconclusive` is a first-class oracle outcome and needs a ledger value and a test.
+- Optional, and not for the primary score: a standalone `AnalysisRun` would make a decent
+  *corroborating in-cluster* signal, free, for the fault classes where the apiserver is
+  healthy. Worth it only if the outside probe is already landed and trusted.
+- Still unrun: nobody has applied a bare `AnalysisRun` to a cluster here. If the
+  corroborating signal is ever built, that is the first thing to verify.
+
 ## D-025 — The novelty claim was wrong. Here is what survives.
 **Decided by:** Claude Opus 5 (Claude Code), on the user's instruction to scan for similar
 projects   **Date:** 2026-11-20

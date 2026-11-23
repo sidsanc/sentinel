@@ -6,7 +6,7 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-11-22 · by Claude Opus 5 (Claude Code), D-023/D-024/D-025 split onto `main` and pushed
+**Last updated:** 2026-11-22 · by Claude Opus 5 (Claude Code), D-023–D-025 pushed, D-026 decided
 
 ## Where we are
 
@@ -46,9 +46,19 @@ verify at all, none acts on it); enforcement that survives a stolen token; no be
 measures a human-gated operator; and a difference of binary recovery rates with Wilson
 intervals, where the published numbers carry none.
 
-**Next action:** before writing the probe, spike **Argo Rollouts `AnalysisTemplate`** — it
-already does probe-decides-then-reverts and may replace a hand-rolled oracle (see
-`OPEN_QUESTIONS.md`). Then M1's injector, oracle and blind baseline per D-023.
+**D-026 settled the Argo Rollouts question: write our own probe.** A standalone
+`AnalysisRun` really is reconciled with no owner check, and a `job` provider turns an exit
+code into a verdict — both undocumented, both read from source, **neither run here.** But
+the controller and its providers live *inside* the cluster, which is the failure domain
+D-023 moved the oracle out of, and the automatic revert belongs to the `Rollout` controller,
+not to the run. Taken instead, and new to the plan: **three-valued verdicts** with
+`Inconclusive` pausing for a human, and **a verdict as N measurements** with a tolerated-
+failure count rather than one sample. Do not install Argo Rollouts.
+
+**Next action:** M1's injector, the outside SLO probe in that three-valued vocabulary, and
+the blind baseline arm, per D-023. Read SRE-Marathon first (D-025) — its fault taxonomy
+and Runbook are reusable as the blind baseline, and reading prior art is now an M1
+prerequisite, not an M5 chore.
 
 ## What runs
 
