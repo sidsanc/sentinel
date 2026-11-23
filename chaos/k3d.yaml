@@ -1,0 +1,30 @@
+# k3d cluster for the OpenTelemetry demo (the system under operation).
+# Create with: make cluster-up
+#
+# kubeAPI is bound to loopback. On this host, k3d's default server URL
+# (host.docker.internal) resolves to a LAN address that Windows firewall
+# does not accept on the mapped API port; 127.0.0.1 works.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: sentinel
+servers: 1
+agents: 0
+image: rancher/k3s:v1.35.5-k3s1
+kubeAPI:
+  hostIP: "127.0.0.1"
+  hostPort: "6550"
+options:
+  k3d:
+    wait: true
+    timeout: 360s
+  k3s:
+    extraArgs:
+      # Default kubelet registryPullQPS is 5; the demo starts ~30 pods at once
+      # and the rest land in ImagePullBackOff ("pull QPS exceeded").
+      - arg: --kubelet-arg=registry-qps=20
+        nodeFilters:
+          - server:*
+      - arg: --kubelet-arg=registry-burst=40
+        nodeFilters:
+          - server:*

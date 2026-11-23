@@ -451,6 +451,125 @@ for M0 were still not tracked. Commits are still unpushed.
 
 ---
 
+## 2026-10-27 — M1 cluster bootstrap, verified on k3d-sentinel
+
+First M1 slice: k3d cluster `sentinel` + Helm chart `open-telemetry/opentelemetry-demo`
+0.42.6 in namespace `otel-demo`. Helm release status **deployed**. Store and Flagd-ui
+both 200 on the forwarded proxy. Eighteen flag names recorded in `OPEN_QUESTIONS.md`
+from the live configmap, matched against the UI HTML.
+
+### What broke
+
+**1. Native exit codes do not throw in PowerShell.** `$ErrorActionPreference = "Stop"`
+does not stop `k3d` / `helm` / `kubectl`. The first `k3d cluster create` hit a 180s
+deadline pulling `rancher/k3s:v1.35.5-k3s1`, k3d rolled the cluster back, and the
+script kept going. Helm then installed the demo onto the current context,
+`docker-desktop` — a 120-day-old Docker Desktop Kubernetes cluster, not the shop.
+Uninstalled; namespace stuck Terminating until it finally dropped. `chaos/up.ps1` now
+checks `$LASTEXITCODE` after every native call and refuses to helm unless
+`kubectl config current-context` is `k3d-sentinel`.
+
+**2. `host.docker.internal` is the wrong API address on this host.** k3d's default
+kubeconfig server is `https://host.docker.internal:<port>`. Here that name resolves to
+`192.168.86.137`, which does not accept the mapped API port (Windows firewall).
+`https://127.0.0.1:6550` returns `/readyz` immediately. `chaos/k3d.yaml` now binds
+`kubeAPI` to `127.0.0.1:6550`; the script rewrites any leftover
+`host.docker.internal` server URL to loopback and waits for `/readyz` before helm.
+
+**3. k3s kubelet default `registryPullQPS` is 5.** The demo starts ~30 pods at once.
+Many landed in `ImagePullBackOff` with `pull QPS exceeded` (ghcr.io, docker.io, quay).
+Helm `--wait --timeout 20m` expired with grafana still pulling. Images were already
+in containerd minutes later; kubelet had backed off. Recovered with sequential
+`crictl pull` inside `k3d-sentinel-server-0`, then a grafana pod delete, then
+`helm upgrade --wait`. Timeout is now 40m. `chaos/k3d.yaml` raises kubelet
+`registry-qps=20` / `registry-burst=40` for the *next* create; those extraArgs were
+not on the cluster this session used.
+
+### Status
+
+Cluster bootstrap is verified. Chaos Mesh, the SLO oracle, control arms, `ground_truth`,
+leakage, and RCAEval are not in this slice. M1's gate is not met.
+
+---
+
+## 2026-11-04 — Reviewing the M1 cluster PR
+
+Re-verified the open PR a week after it was written, on a cold machine. The cluster
+survived: k3d `sentinel` came back after a Docker Desktop restart, all 29 demo pods
+reached Running, helm release `otel-demo` 0.42.6 still **deployed**, store and Flagd-ui
+both 200. All eighteen flag names and their `off` defaults match what was recorded.
+
+### What broke
+
+**4. Starting Docker Desktop silently repoints kubectl at `docker-desktop`.** Observed
+directly: `kubectl config current-context` was `k3d-sentinel` before Docker Desktop was
+launched and `docker-desktop` after. Nothing in the repo did this.
+
+This is the same hazard as failure 1 above, from a different direction, and it fires on
+every Docker Desktop start — which on this host is every session, because Docker is
+usually not running. `chaos/up.ps1` already refuses to helm onto the wrong context, so
+the install path was safe. **`make shop-forward` was not**: it ran a bare `kubectl`
+against whatever the current context happened to be.
+
+Verified both ways, with the hostile context left in place:
+
+```
+kubectl config current-context                 -> docker-desktop
+kubectl --namespace otel-demo port-forward ... -> Error: namespaces "otel-demo" not found
+make shop-forward (--context k3d-sentinel)     -> 200 on / and /feature/
+```
+
+The fix is to name the context rather than guard it: a `KUBE_CONTEXT` variable that every
+cluster target passes to `kubectl`. A guard can only reject a wrong context after
+something has already selected it; naming it cannot be wrong. Later M1 work adds more
+kubectl calls, and each one would otherwise inherit this.
+
+**5. `paymentFailure`'s `90%` variant is 0.95.** Found while confirming the flag table
+against the live configmap. `cartFailure`'s `90%` is 0.9, so this is an upstream mislabel,
+not a convention. The injector must record the variant's *value* in `ground_truth`, not
+its name, or the label is wrong by five points — the exact class of error M1 exists to
+prevent. Recorded in `OPEN_QUESTIONS.md`.
+
+### Closed 2026-11-18: the fresh-create path now verified
+
+The first attempt failed for an unrelated reason worth recording. Docker Desktop stopped
+while the rebuild ran in the background, and `docker pull` then failed with
+`error getting credentials ... A specified logon session does not exist`, because
+`credsStore` is `desktop` and the helper needs a running Docker. The pre-pull step is the
+first native call in `chaos/up.ps1`, so the whole create aborted there. Nothing to fix in
+the repo; Docker must be up and stay up for the duration.
+
+A second, honest mistake of mine: I backgrounded the run as
+`make cluster-up > log 2>&1; echo EXIT=$?; tail -20 log`, so the harness saw `tail`'s exit
+status, not make's, and reported success for a run that had failed. **When a background
+command's exit code matters, it must be the last thing the shell runs.**
+
+Re-run with Docker up: **the cold create works.** Cluster created, chart installed, helm
+revision 1 `deployed`, 30/30 pods Running in about five minutes, and **zero**
+`pull QPS exceeded` or `ImagePullBackOff` in the log. The kubelet `registry-qps=20` /
+`registry-burst=40` extraArgs do what failure 3 said they would. This was a genuinely cold
+create: the previous cluster was deleted, so the node's containerd image cache went with
+it. Five minutes rather than the 30-40 estimated, because the host Docker cache still held
+the layers.
+
+D-022's unverified clause is now closed.
+
+### Still unverified
+
+~~**The fresh-create path has never been run.**~~ Closed above, 2026-11-18. `chaos/k3d.yaml`'s kubelet `registry-qps` /
+`registry-burst` args are the fix for failure 3, and the cluster in use predates them, as
+D-022 says plainly. So the most load-bearing line in that file is unexercised — the same
+shape as the dead model default that survived six weeks because `.env` always overrode it.
+Closing it means deleting a working cluster and rebuilding from cold registries. Worth
+doing before M1's gate is claimed.
+
+### Status
+
+53 tests pass, `mypy --strict` clean, preflight OK on both models. M1's gate is still not
+met.
+
+---
+
 ## 2026-10-21 — M0 closed; M1 started
 
 Pushed `main` to origin (`8eada3b..e5ce945`). M0 is recorded done: walking skeleton,

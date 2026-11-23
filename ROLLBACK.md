@@ -36,10 +36,21 @@ This is constraint #10 in `CONSTRAINTS.md`.
 
 ---
 
-## Current state: M0
+## Current state: M0, plus an optional local k3d shop (M1 in progress)
 
-Everything here is reversible in under a minute. There is no production data and no
-in-flight state.
+Compose (Postgres, Jaeger, the API) is still reversible in under a minute. The k3d
+cluster, once created, is local Docker state — not cloud — and is deleted with one
+command. RCAEval dumps (~50 GB) are not in this slice yet.
+
+### Undo the k3d cluster (M1)
+
+```bash
+make cluster-down
+```
+
+That is `k3d cluster delete sentinel`. The OpenTelemetry demo, its volumes, and any
+in-cluster injector state go with it. Recreate with `make cluster-up` (pinned chart
+0.42.6). There is no production data in this cluster.
 
 ### Undo a code change
 

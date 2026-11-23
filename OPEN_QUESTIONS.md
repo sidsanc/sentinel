@@ -172,6 +172,55 @@ you can actually time yourself doing it manually.
 
 ---
 
+## Recorded: flagd flag names on chart 0.42.6
+
+Read 2026-10-27 from the running shop on `k3d-sentinel`, not from a docs page
+(CONSTRAINTS #2). Sources that agreed:
+
+- `kubectl -n otel-demo get configmap flagd-config` key `demo.flagd.json`
+- `GET http://127.0.0.1:8080/feature/` after `make shop-forward` (HTTP 200, Flagd-ui)
+
+Eighteen flags. Default variant is `off` on all of them:
+
+| Flag | What the live description says |
+|---|---|
+| `adFailure` | Fail ad service |
+| `adHighCpu` | High CPU load in the ad service |
+| `adManualGc` | Full manual GC in the ad service |
+| `aiRunawayAgent` | Agent loops tool calls until recursion limit |
+| `aiSlowResponse` | Slow LLM responses in the agent service |
+| `cartFailure` | Fail cart service n% of the time |
+| `emailMemoryLeak` | Memory leak in the email service |
+| `emitRawPii` | Emit raw PII attributes. **Not a failure** — controls PII emission |
+| `failedReadinessProbe` | Readiness probe failure for cart |
+| `imageSlowLoad` | Slow loading images in the frontend |
+| `intlShippingSlowdown` | Delay international shipping responses |
+| `kafkaQueueProblems` | Overload Kafka and delay the consumer |
+| `loadGeneratorFloodHomepage` | Flood the frontend |
+| `paymentFailure` | Fail payment charge requests n% |
+| `paymentUnreachable` | Payment service unavailable |
+| `productCatalogFailure` | Fail product catalog on a specific product |
+| `productCatalogLockContention` | Lock contention on the product catalog DB |
+| `recommendationCacheFailure` | Fail recommendation service cache |
+
+`productCatalogFailure`'s targeting block currently maps both branches to `off`; do not
+assume flipping the default variant is enough until the injector PR reads this JSON
+again. Which of these enter the primary score is an M1 injector decision, not this
+bootstrap. `emitRawPii` does not.
+
+`paymentFailure`'s variant named `90%` has the value **0.95**, not 0.9. `cartFailure`'s
+`90%` is 0.9, so this is a mislabel in the chart, not a convention. It matters because
+the injector will name a variant and the `ground_truth` ledger will record what it
+named: selecting `90%` and labelling the fault "90% of payments fail" would be wrong by
+five points. **Record the variant's value, not its name.** Re-read on a pin bump.
+
+**Status:** recorded. Re-read the configmap if the chart pin moves. Re-confirmed
+2026-11-04 by Claude Opus 5 (Claude Code) against the live configmap on `k3d-sentinel`:
+all eighteen names and `off` defaults unchanged, and `productCatalogFailure`'s
+both-branches-`off` targeting still present.
+
+---
+
 ## Open: v2 choices to settle before the milestone that needs them
 
 Added 2026-10-12 with the v2 plan (D-008). None blocks M1.
