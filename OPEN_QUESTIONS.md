@@ -346,8 +346,12 @@ comparable than D-025 assumed, and the differences are usable.
   every `Δ=120` s, and *"all timing measurements have resolution Δ"*. On Astronomy Shop 47%
   of alerts are compatible with more than one active fault. We score one isolated fault with
   a human gate. Different regime, so a Marathon-Score is not a number we can land beside
-  theirs — and our isolated-fault design is a defensible scope limit, not a weakness, as long
-  as §11.2 says so.
+  theirs. **CORRECTED 2026-11-23 (D-027):** this entry originally called our isolated-fault
+  design "a defensible scope limit, not a weakness, as long as §11.2 says so" — and §11.2 did
+  not say so, so the claim rested on a condition it did not meet. Isolation is genuinely
+  entailed by the primary metric, but it was an unexamined default rather than a decision,
+  and §9's "behaviour under concurrency" is about incident *throughput*, not overlapping
+  faults. Now declared as non-goal 8. See D-027.
 - **Their score has a safety term; ours does not yet.** `Marathon-Score` multiplies by
   `(1 - d/2)` where `d=1` if the run attempted a single forbidden operation, and they report
   `Risk = (n_out + n_forb)/(n_exec + n_forb)` where `n_out` counts actions *outside the

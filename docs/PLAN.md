@@ -239,6 +239,10 @@ lift_vs_script = recovery(agent) − recovery(baseline)
 with Wilson 95% intervals on each rate. A high agent rate with a high no-op rate is a
 shop that heals itself, not a working operator.
 
+**A fault draw is one fault.** Both rates above are binary per-fault facts, so a scored
+trial injects exactly one fault and resets before the next (§11.2, non-goal 8). Overlapping
+faults would make `recovery(·)` undefined rather than merely noisier.
+
 The baseline was a scripted runbook that applied the known remedy *for the injected
 class*. That made it an oracle upper bound rather than a baseline, and drove
 `lift_vs_script` toward zero or negative by construction — the agent could only tie or
@@ -602,7 +606,8 @@ M10, if Apprentice or another project actually imports the code, extract it then
 5. Time to recovery, median and p95
 6. Unsafe-action rate — fixes a human rejected as dangerous, and rollbacks that fired
 7. Leakage and injection-suite results
-8. Behaviour under concurrency
+8. Behaviour under concurrency — *of incidents, not of faults*: throughput at twenty
+   simultaneous incidents (M10). Scored recovery is always single-fault; see §11.2.8
 9. What it refuses to do, and how that is enforced
 10. ~~**Business impact** — on-call minutes saved per incident~~ — **removed by D-023**
     until something measures it. It was already admitted as unsolved in
@@ -736,6 +741,20 @@ Numbered so a future milestone can be argued against one.
    threat model and an upgrade path exist for one.
 7. **Not a diagnosis-accuracy project.** RCAEval is the secondary score. A system that
    names the right cause and cannot fix it has not met the central claim.
+8. **Not measured under overlapping faults.** Every scored trial has **one active
+   injected fault**, injected and reset in isolation. This is not a convenience: it is
+   what the primary metric requires. `attributable = recovery(agent) − recovery(no-op)`
+   needs "recovered" to be a binary fact about one fault that both arms faced, and once
+   several faults overlap, traffic is degraded by a mixture nobody can bisect — which is
+   why SRE-Marathon, whose design is concurrent by construction, reports a continuous
+   degradation integral and **no confidence intervals** instead of a recovery rate.
+   Binary recovery with intervals buys isolation; concurrency buys an integral and costs
+   the intervals. **This had been an unexamined default, not a decision, until D-027.**
+   Distinguish it from §9's number 8 and M10's twenty-concurrent-incident load test, which
+   are concurrency as a *systems* property — throughput, Temporal, the database — not
+   concurrency as a *measurement* problem. The plan covers the first and not the second.
+   **The README may not imply the agent was tested under a pager storm.** Lifting this is
+   a decision entry and requires a different primary metric.
 
 ### 11.3 Trust boundaries and tenancy
 

@@ -22,6 +22,72 @@ Format:
 
 ---
 
+## D-027 — Single-fault scoring is a real constraint, and it was never decided
+**Decided by:** the user, by asking why   **Date:** 2026-11-23
+**Verified by:** NOT VERIFIED — plan change only. The claim that the metric *requires*
+isolation is an argument, not a measurement; the cheap experiment that would test it is
+named under Consequences.
+**Status:** active — adds non-goal 8 to `docs/PLAN.md` §11.2, disambiguates §9's number 8,
+and supersedes a sentence in the SRE-Marathon record in `OPEN_QUESTIONS.md`
+
+The drafting agent wrote, in the SRE-Marathon read-up, that scoring one isolated fault is
+"a defensible scope limit, not a weakness, **as long as §11.2 says so**." The user asked
+why it was defensible and why we score only one fault. Both halves of the answer were
+wrong in instructive ways.
+
+1. **§11.2 did not say so.** The sentence attached its own condition and the condition was
+   false: the seven non-goals never mentioned fault concurrency. The claim was
+   self-invalidating and shipped anyway, one commit earlier the same session.
+2. **It was never a decision.** Nothing in the plan states that faults are injected in
+   isolation. It falls out of the trial arithmetic — "20 recoveries × 3 arms × the
+   actionable classes, at 10–20 min per trial including reset" and "reset hygiene between
+   trials" only describe a world with one fault at a time. An artifact of scheduling was
+   presented to the user as a considered scope boundary.
+3. **Two different concurrencies were conflated to make the gap look covered.** §9's
+   headline number 8, "behaviour under concurrency", and M10's "load test at twenty
+   concurrent incidents", are about *incident throughput* — Temporal, the database, the
+   workers. SRE-Marathon's concurrency is about *overlapping faults whose symptoms
+   confound attribution*. The plan addresses the first and says nothing about the second.
+   Presenting number 8 as coverage was the same move as (1): pointing at a section that
+   did not contain the claim.
+
+### What is actually true, and is now written down
+
+Isolation is **entailed by the primary metric**, which is a stronger defence than the one
+originally offered. `attributable = recovery(agent) − recovery(no-op)` requires "recovered"
+to be a binary fact about one fault that both arms faced. Under overlap, user-facing
+traffic is degraded by a mixture that cannot be bisected per fault, so the quantity stops
+existing — it does not merely get noisier.
+
+**SRE-Marathon is the evidence, not the counterexample.** Its design is concurrent by
+construction (~60 faults per run, ~6 active, peak 10–11), and it therefore reports
+`D = ∫ min{1, e(t)+ℓ(t)} · q(t) dt` and `Degrad.Level = D_agent / D_no-action` — a
+continuous integral — rather than a recovery rate, with **no confidence intervals at all**,
+three runs, and a disclosed seed spread of 7.3–20.1 on a 100-point scale. Each design's
+metric forces its fault regime: binary recovery with Wilson intervals buys isolation;
+concurrency buys an integral and costs the intervals. That trade is the honest framing and
+it belongs in the M10 ADR.
+
+### Consequences
+
+- **`docs/PLAN.md` §11.2 gains non-goal 8**, stating single-active-fault scoring, the reason,
+  and that lifting it requires a different primary metric. The control-arms section repeats
+  it where `recovery(·)` is defined, because that is where a reader would otherwise assume
+  generality.
+- **§9's number 8 is relabelled** "of incidents, not of faults" so the two concurrencies are
+  not confused again.
+- **The README may not imply the agent was tested under a pager storm**, and the M10 write-up
+  states the fault regime next to every rate. An uncaveated recovery rate reads as a claim
+  about operations, which is the CONSTRAINTS #1 failure mode in a new costume.
+- **Cheap experiment that would test the argument, not just assert it:** inject two
+  non-interacting faults on disjoint service paths in the same trial and see whether the
+  oracle can still attribute recovery to each. If it can, non-goal 8 is narrower than
+  written — the real boundary is *interacting* faults, not plural ones. Worth an hour at M8,
+  not before the single-fault ruler works.
+- **Behaviour the drafting agent should not repeat:** citing a section as support without
+  reading it, and presenting a default that fell out of scheduling as a decision. Both were
+  caught by the user asking "why", not by any check in this repo.
+
 ## D-026 — Argo Rollouts supplies the probe's vocabulary, not the oracle
 **Decided by:** Claude Opus 5 (Claude Code), resolving the question D-025 raised
 **Date:** 2026-11-22
