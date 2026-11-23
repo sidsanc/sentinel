@@ -122,7 +122,7 @@ What actually exists:
 | **AIOpsLab** (Microsoft) `arXiv:2501.06706` | Scores **Mitigation** as a first-class task; has added the Astronomy Shop and injects via the `flagd-config` ConfigMap — our exact mechanism | Oracle is pod health, not a user-facing SLO. Mitigation variants for ~10 problem families, mostly not the flagd ones. No no-op arm |
 | **ITBench** (IBM) `arXiv:2502.05352` | `% Resolved` on `opentelemetry-demo` in namespace `otel-demo`, via Prometheus alert clearance | No control arms. Alert clearance, not a transaction probe |
 | **HolmesGPT** (CNCF, ~4k stars) | The project we will be compared to. Acts, with a scoped ClusterRole and an approval gate | The mutating tool is a catch-all `run_kubectl_command`; `allowArbitraryKubectlCommands` defaults true; and its docs concede **"the approval is enforced by Holmes, not by the server"**. Zero post-action verification |
-| **Argo Rollouts / Flagger** | `AnalysisTemplate` already *is* an independent probe whose failure **automatically aborts and reverts**, with `Inconclusive` pausing for a human | Judges a canary, not an agent's diagnosis. **Evaluate reusing this before hand-rolling the oracle and rollback trigger** |
+| **Argo Rollouts / Flagger** | `AnalysisTemplate` already *is* an independent probe whose failure **automatically aborts and reverts**, with `Inconclusive` pausing for a human. A standalone `AnalysisRun` is reconciled with no owner check, and a `job` provider turns an exit code into a verdict | Judges a canary, not an agent's diagnosis; the revert belongs to the `Rollout`, not the run. Controller and providers run *inside* the failure domain. **Not reused** — D-026 takes its vocabulary only |
 | **kubernaut** (37★), **pagerless**, **k8s4claw** (11★) | The only open-source projects close to this write-path and verification design — one has a zero-LLM effectiveness monitor, one binds approval to a content hash, one keeps the LLM out of the write path entirely | kubernaut emits a *score*, not a gate. pagerless actuates through a PR. k8s4claw has no verification at all. **None gates a rollback on a probe** |
 
 **What is not novel, and must not be claimed:** verified recovery attributed to a no-op arm
@@ -349,6 +349,16 @@ and the demo on one k3d node means a CPU-pressure fault turns the probe red *ind
 of the injected fault*, which is a false positive the primary score cannot distinguish.
 Off-cluster, or on a reserved node. The demo's own load generator is **off**, so the
 probe's traffic is the only traffic.
+
+**The verdict has three values, and it is several measurements** (D-026). `Successful`,
+`Failed`, `Inconclusive` — borrowed from Argo Rollouts, which is the mature precedent for
+this loop. `Inconclusive` means the probe could not get a trustworthy reading, it pauses
+for a human, and per §11.4 it is **not** recovery: the oracle degrades closed. A verdict is
+also never one sample. Each fault class's measured recovery deadline (D-023) carries a
+sample count and a tolerated-failure count, derived from the same measurement run that
+sets the deadline, so that one failed scrape cannot decide a trial. Argo's controller is
+**not** used — it runs inside the failure domain this probe is outside of, and its
+automatic revert belongs to its `Rollout`, not to the analysis. See D-026.
 
 **The oracle only sees the checkout path**, so only flags on that path can turn it red.
 Count them before promising a fault pool: of the eighteen flags recorded in
@@ -834,7 +844,7 @@ milestone's gate:
   - Terminal-Bench 2.0 — arXiv 2601.11868 §2.3 (the admission rule: a no-op dummy agent
     must fail; and it reports 95% CIs) · SWE-bench — arXiv 2310.06770 §2.1 (fail-to-pass)
   - Argo Rollouts `AnalysisTemplate` — `argoproj/argo-rollouts`; Flagger — `fluxcd/flagger`
-    (probe decides, rollback follows — without an LLM; evaluate reuse at M1/M6)
+    (probe decides, rollback follows — without an LLM; reuse evaluated and declined, D-026)
   - Closest OSS write-path / verification designs: `jordigilh/kubernaut`,
     `a-hagi613/pagerless`, `Prismer-AI/k8s4claw`; three-arm precedents:
     `RoopanshuSD/cloud-remediation-agent`, `Dhruv-Sharma29/reliable-operations-agent`

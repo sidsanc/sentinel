@@ -207,12 +207,20 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
   check harness-side or agent-side? Do AIOpsLab's astronomy-shop problems have mitigation
   variants, or only detection and localization? Does kubernaut's zero-LLM Effectiveness
   Monitor actually ship in a build?
-- **Should the oracle and rollback trigger be Argo Rollouts `AnalysisTemplate` rather than
-  hand-rolled? (M1, decide before writing the probe.)** Argo Rollouts and Flagger already
-  implement probe-decides-then-automatically-reverts, with `Inconclusive` pausing for a
-  human. Reusing it is less code and a stronger claim, since the novelty is an LLM proposal
-  entering that gate, not the gate. Against: it is built around canary rollouts, so a flag
-  fault may not fit its model. Spike it before building the probe.
+- **RESOLVED 2026-11-22 (D-026) — should the oracle be Argo Rollouts `AnalysisTemplate`?**
+  **No, to both halves.** Source-verified, not run. A standalone `AnalysisRun` *is*
+  reconciled (the controller's `syncHandler` checks no owner reference), and a `job`
+  provider maps a Job's exit code to the verdict — neither is documented. But the
+  controller and its providers run *inside* the cluster, which is the failure domain D-023
+  deliberately moved the oracle out of, and the automatic revert belongs to the `Rollout`
+  controller, not to the run: a `Failed` `AnalysisRun` takes no action by itself. Taken
+  instead: three-valued verdicts with `Inconclusive` pausing for a human, a verdict as N
+  measurements with a tolerated-failure count, and the provider/judge seam.
+- **What sample count and tolerated-failure count does each fault class's recovery deadline
+  carry? (M1, with the measured deadline.)** D-023 made the deadline measured rather than
+  chosen, but a duration alone still lets one bad scrape decide a trial. D-026 says the
+  deadline needs a sample count and an allowed-failure count too. Derive them from the same
+  measurement run that sets the deadline, not by picking round numbers.
 - **The models have already seen this demo. (No fix known; probe is cheap.)** The OTel
   demo's flag names and service topology are near-certainly in pretraining data, so a
   correct diagnosis may be recall rather than reasoning, and nothing in the current design
