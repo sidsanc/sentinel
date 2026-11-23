@@ -6,14 +6,16 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-11-20 · by Claude Opus 5 (Claude Code), D-023 plan amendments written
+**Last updated:** 2026-11-22 · by Claude Opus 5 (Claude Code), D-023/D-024/D-025 split onto `main` and pushed
 
 ## Where we are
 
-**M0 is done.** `main` is at `1815aec` on origin. **M1 cluster bootstrap is verified
-on this machine.** First M1 PR is open: https://github.com/sidsanc/sentinel/pull/1
+**M0 is done.** `main` now carries the D-023/D-024/D-025 design amendments (doc-only,
+landed directly per rule 8). **M1 cluster bootstrap is verified on this machine** and its
+three commits are pushed to the open PR: https://github.com/sidsanc/sentinel/pull/1
 (branch `m1-cluster`, explainer in the body). Do not start M2. Do not merge until
-reviewed.
+reviewed. The flagd flag-name record lives on that branch and reaches `main` when it
+merges — do not re-derive it here.
 
 The primary score is recovery attributable to the agent on faults with a legitimate
 operator remedy (flagd + known-bad deploys), minus a no-op arm, beside a non-LLM baseline.
