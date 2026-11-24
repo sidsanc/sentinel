@@ -29,6 +29,18 @@ metadata:
   labels:
     sentinel.dev/purpose: recovery-oracle-selfcheck
 ---
+# The canary must not be a victim of the node pressure it exists to detect.
+# Without this, an evicted canary reports INCONCLUSIVE, which is never recovery
+# (PLAN 11.4) -- so a flaky canary turns real recoveries into non-recoveries in
+# every arm. That is a bias, not noise, and it biases the primary metric.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: sentinel-probe-critical
+value: 1000000
+globalDefault: false
+description: "The recovery oracle's self-check target. Evict the demo before this."
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,6 +56,7 @@ spec:
       labels:
         app: probe-canary
     spec:
+      priorityClassName: sentinel-probe-critical
       containers:
         - name: whoami
           # Pinned. A floating tag here would make the oracle's control target
@@ -51,10 +64,13 @@ spec:
           image: traefik/whoami:v1.10.4
           ports:
             - containerPort: 80
+          # requests == limits, so the pod is Guaranteed rather than Burstable
+          # and the kubelet evicts the demo before it evicts the instrument.
+          # Still small enough never to be a *cause* of node pressure.
           resources:
             requests:
-              cpu: 1m
-              memory: 8Mi
+              cpu: 50m
+              memory: 32Mi
             limits:
               cpu: 50m
               memory: 32Mi

@@ -289,8 +289,25 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
 
 ## Open: raised by building M1, 2026-11-23
 
-- **BLOCKING THE PROBE — how does the oracle reach the demo without going through the API
-  server?** `chaos/k3d.yaml` maps no host ports at all, so today the only route is
+- **RESOLVED 2026-11-23 (D-028) — how does the oracle reach the demo without the API
+  server?** Option 1 below was implemented and verified by running: host port 18080 on the
+  k3d loadbalancer plus a Traefik `Ingress`, so the path is serverlb -> traefik ->
+  frontend-proxy. The control plane is out of the path; traefik, the Docker network and
+  the host kernel remain shared, and D-028 says so rather than claiming isolation.
+  **Still open and urgent:** the *running* cluster's LB binds `0.0.0.0:18080`, not
+  loopback, and the demo Ingress `/` prefix includes `/feature/` — the flagd UI. Anyone
+  on the LAN can flip the injector's flags. `chaos/k3d.yaml` is correct for a fresh
+  create; **recreate the cluster before any scored run.** k3d has no `--port-remove`.
+- **Which fault classes are in scope for the primary score, and is the probe path
+  independent of each? (M1, before the first scored run.)** Raised by the explainer pass.
+  The probe shares traefik, the Docker network, the host kernel and the node with the
+  demo. Under a node-level fault the canary fails too, so the verdict is `INCONCLUSIVE`
+  in **both** arms and `attributable` goes to 0 for that class with no reading taken —
+  honest, but not a measurement. If infrastructure classes are meant to be scored, the
+  reserved-node option is still on the table. Answer this before promising a fault pool.
+- **(superseded, kept for the options list) how does the oracle reach the demo without
+  going through the API server?** `chaos/k3d.yaml` mapped no host ports at all, so the
+  only route was
   `make shop-forward` (`kubectl port-forward`), which proxies through the apiserver and is
   therefore *inside* the failure domain D-023 moved the oracle out of. Decide before writing
   the probe; a number measured through the apiserver has to be thrown away. Options, cheapest
@@ -309,12 +326,16 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
   Recommendation: **(1)**, and write down in the M1 ADR that the probe shares the Docker
   network and the host kernel with the cluster, because that is the honest residual
   dependency and the plan should not claim more isolation than it has.
-- **Does the no-op arm need its own liveness check on the probe path?** Falls out of the
-  above. If the probe cannot reach the app, the correct verdict is `Inconclusive`, not
-  `Failed` (D-026) — but on the no-op arm the fault *should* make the app unreachable, so
-  "probe route is broken" and "service is broken" look identical from outside. The probe
-  needs a second target that the injected faults never touch, to tell its own failure from
-  the system's. Decide with the route.
+- **RESOLVED 2026-11-23 (D-028) — does the no-op arm need its own liveness check?** Yes,
+  and it is built: `chaos/probe-canary.yaml` runs a pinned `traefik/whoami` in namespace
+  `sentinel-probe` at `/__sentinel_canary__`, outside `otel-demo` so no flagd flag and no
+  demo rollback reaches it. `decide` checks it **first**, so blindness is strictly
+  dominant over any claim about the store and `FAILED` requires positive evidence that
+  the instrument worked. Verified live: with `frontend-proxy` scaled to 0 the canary still
+  answered 3/3 while the store was 0/3. It asserts `Hostname:` in the body, because a
+  status code cannot tell you *who* answered — an earlier liveness attempt was
+  unknowingly measuring the demo. It does **not** cover node-level faults, and that is
+  the open question above.
 
 ## Recorded: SRE-Marathon, read 2026-11-23 (D-025's M1 prerequisite)
 

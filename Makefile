@@ -94,18 +94,18 @@ test-docker:
 		app pytest -q
 
 lint:
-	uv run ruff check src tests
+	uv run ruff check src tests chaos
 	uv run ruff format --check src tests
 
 fmt:
 	uv run ruff format src tests
-	uv run ruff check --fix src tests
+	uv run ruff check --fix src tests chaos
 
 typecheck:
-	uv run mypy --strict src
+	uv run mypy --strict src chaos
 
 typecheck-docker:
-	docker compose run --rm --no-deps app mypy --strict src
+	docker compose run --rm --no-deps app mypy --strict src chaos
 
 # Host-native. Works on Linux/CI and on Windows machines without Application Control.
 check: lint typecheck test

@@ -6,7 +6,7 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-11-23 · by Claude Opus 5 (Claude Code), PR #1 merged; M1's gate is next
+**Last updated:** 2026-11-23 · by Claude Opus 5 (Claude Code), oracle route built (PR open); flagd burn root-caused
 
 ## Where we are
 
@@ -54,9 +54,42 @@ not to the run. Taken instead, and new to the plan: **three-valued verdicts** wi
 `Inconclusive` pausing for a human, and **a verdict as N measurements** with a tolerated-
 failure count rather than one sample. Do not install Argo Rollouts.
 
-**Next action:** M1's injector, the outside SLO probe in that three-valued vocabulary, and
-the blind baseline arm, per D-023. Read SRE-Marathon first (D-025) — its fault taxonomy
-and Runbook are reusable as the blind baseline, and reading prior art is now an M1
+**The oracle now has a route out of the failure domain (D-028), and a PR is open for it:**
+branch `m1-probe-route`. `host:18080 -> k3d serverlb -> traefik -> frontend-proxy`, so the
+control plane is out of the probe's path. A self-check canary in namespace
+`sentinel-probe` tells `FAILED` from `INCONCLUSIVE`, which is what makes the no-op arm
+trustworthy. All three verdicts were forced live; the named invariant is break-verified;
+`chaos/` is now inside ruff and mypy. **The oracle itself is still unwritten** — no
+checkout transaction, no SLO thresholds, no measured per-class deadline.
+
+## READ THIS BEFORE MEASURING ANYTHING
+
+1. **After any `k3d cluster stop`/`start`, flagd does not recover.** Its HTTP/2 handshakes
+   fail (`timeout waiting for SETTINGS frames`), it burns ~3 CPU cores, and every service
+   that evaluates a flag blocks. `GET /api/products` sat at **0/12** with no fault
+   injected. Fix, and confirm, every time:
+   ```bash
+   kubectl --context k3d-sentinel -n otel-demo rollout restart \
+     deploy/flagd deploy/product-catalog deploy/fraud-detection
+   curl -sS -o /dev/null -w '%{http_code}
+' http://127.0.0.1:18080/api/products   # want 200
+   ```
+   Node CPU drops ~34x and the endpoint returns. **`Running` pods and a `Ready` node are
+   not evidence this demo works**, and neither is `GET /` — it was 12/12 in the same
+   minute `/api/products` was 0/12.
+2. **The live cluster's LB binds `0.0.0.0:18080`, so the flagd UI at `/feature/` is
+   reachable from the LAN** — anyone on the network can flip the injector's flags, which
+   are the fault ground truth. `chaos/k3d.yaml` declares loopback and is correct for a
+   fresh create, but `k3d` has no `--port-remove`. **Recreate the cluster before any
+   scored run.**
+3. **`chaos/up.ps1` passes no helm values at all**, so the demo's load generator comes up
+   ON although PLAN M1 requires it off. It is scaled to 0 on the live cluster; a fresh
+   `cluster-up` will bring it back until `up.ps1` sets the value.
+
+**Next action:** M1's injector, then the real oracle (checkout transaction + measured
+thresholds) in the three-valued vocabulary, then the blind baseline arm, per D-023.
+Read SRE-Marathon's Appendix G before building the baseline (D-025) — its Runbook is
+what the blind arm should be modelled on, and reading prior art is now an M1
 prerequisite, not an M5 chore.
 
 ## What runs
@@ -66,6 +99,8 @@ make up                  # Postgres + Jaeger + API, then migrations
 make check-docker        # lint + mypy --strict + preflight + 53 tests   <- use this
 make cluster-up          # k3d sentinel + otel-demo chart 0.42.6
 make shop-forward        # store :8080, flags :8080/feature/
+make probe-route         # the oracle ingress + self-check canary
+make probe-check         # verify the route without the API server (3-valued)
 make cluster-down        # delete the k3d cluster
 make fallback-rate       # share of answers in the last 24h served by the FALLBACK model
 make smoke               # one alert end to end

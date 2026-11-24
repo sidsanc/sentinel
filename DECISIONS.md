@@ -22,6 +22,108 @@ Format:
 
 ---
 
+## D-028 — The oracle's route: control plane out of the path, canary in it
+**Decided by:** Claude Opus 5 (Claude Code), implementing the option recommended in
+`OPEN_QUESTIONS.md`, on the user's instruction to continue development
+**Date:** 2026-11-23
+**Verified by:** **VERIFIED BY RUNNING.** All three verdicts forced against the live
+cluster, twice (once before the review fixes and once after): healthy `SUCCESSFUL`;
+`frontend-proxy` scaled to 0 gives canary 3/3 + store 0/3 `FAILED` with `HTTP 503`; a dead
+port gives `INCONCLUSIVE`. `frontend-proxy` restored and re-verified both times. 33 unit
+tests pass, the named invariant was **break-verified** (canary-first precedence disabled,
+`test_invariant_blind_probe_never_returns_failed` failed, restored, green). `ruff` and
+`mypy --strict` clean over `src tests chaos`.
+**Status:** active — resolves two `OPEN_QUESTIONS.md` items raised 2026-11-23; the oracle
+itself is still unwritten
+
+### The decision
+
+`OPEN_QUESTIONS.md` offered three routes and recommended the first. Taken as recommended:
+a k3d loadbalancer host port plus a Traefik `Ingress`, so the path is
+
+```
+host:18080 -> k3d serverlb -> traefik -> frontend-proxy -> the demo
+```
+
+Rejected: a `NodePort` on `frontend-proxy`, because it edits a chart-owned Service and
+would have to be re-applied on every chart bump, fighting the 0.42.6 pin. Also rejected:
+a reserved tainted agent node, which is closest to the plan's literal wording but costs a
+node's worth of RAM on a laptop and leaves the probe resolving through cluster DNS anyway.
+
+### The residual dependency, stated because `OPEN_QUESTIONS.md` asked the ADR to state it
+
+This removes the **control plane** from the probe's path. It does **not** achieve
+isolation, and the plan may not claim it does:
+
+- Traefik is an in-cluster pod.
+- The k3d serverlb is a container on the same Docker network.
+- The probe process shares the host kernel with the entire cluster.
+- The canary is scheduled by the same scheduler onto the same single node.
+
+So the honest claim is narrower than "the probe is outside the failure domain". It is:
+**the probe's remaining shared failure modes now surface as explicit `INCONCLUSIVE`
+results instead of silent false `FAILED` ones.** That is weaker, checkable, and it is what
+D-026 and §11.4 actually require. Converting blindness into an admission is the whole
+contribution; it does not deliver a measurement under a node-level fault.
+
+### The canary, and why precedence is not stylistic
+
+A self-check target (`traefik/whoami:v1.10.4`, namespace `sentinel-probe`, path
+`/__sentinel_canary__`) exists because on the no-op arm *"the service is broken"* and
+*"my probe path is broken"* are the same observation from outside the cluster. `decide`
+checks the canary **first**: grading the store first would report every broken-path run as
+`FAILED` — "a real fault that was not recovered" — manufacturing confident negative
+readings out of blindness. Checking the canary first makes blindness strictly dominant, so
+the only way to reach `FAILED` is positive evidence that the instrument worked plus
+negative evidence about the subject. An honest `INCONCLUSIVE` costs one lost trial; a wrong
+`FAILED` corrupts the primary metric, and on the no-op arm nothing makes it visible.
+
+### What the mandatory explainer pass changed before this merged
+
+Rule 11's explainer agent found real defects in the first draft. Recorded because the
+review earned its place rather than rubber-stamping:
+
+1. **The canary asserted nothing about its body**, so its identity rested entirely on
+   Traefik preferring a longer path prefix. A chart bump or routing change would have let
+   it answer `200` *from the demo* and vouch for a path it never tested. **That exact bug
+   had already happened once** — the first "liveness check" attempt was unknowingly
+   measuring the demo. It now requires `Hostname:` in the body and fails closed.
+2. **The two targets were sampled in sequence**, canary to completion and then the store.
+   With a 10 s timeout a hard-down store makes its window up to `samples x timeout` long,
+   so it was graded against canary evidence minutes stale — resurrecting the false
+   `FAILED` the canary exists to prevent, invisibly, because every verified case had been
+   a steady state. Sampling is now interleaved round-robin.
+3. **A bad `--base-url` returned `INCONCLUSIVE` (exit 2)**, blaming the cluster for an
+   operator typo. Validated in `main` now, exit 3.
+4. **One tolerance was applied to both targets**, though the costs are asymmetric: a
+   tolerated canary failure buys a *more confident* `FAILED`. Split, and the canary is
+   stricter by default (0 vs 1). The measured route showed zero failures in 12 samples, so
+   there was no evidence for the laxer value on the instrument.
+5. **The canary was `Burstable` with `replicas: 1`**, so the kubelet could evict the very
+   thing that detects node pressure. Because `INCONCLUSIVE` is never recovery, a flaky
+   canary turns real recoveries into non-recoveries in *every* arm — a bias, not noise.
+   Now `Guaranteed` (requests == limits) behind a `PriorityClass` at 1000000.
+6. **`chaos/` was outside every quality gate** — `ruff check src tests` and
+   `mypy --strict src`, with `[tool.mypy] files = ["src"]`. A 250-line module was linted
+   by nobody. `chaos` added to all four.
+7. **No tests at all**, which is precisely how the missing route got merged twice: the
+   requirement lived in prose and in no test, so nothing failed. `decide` is a pure
+   function; it now has 33 tests that need no cluster and no network.
+
+### Known-open, deliberately not fixed here
+
+- **The live cluster's loadbalancer binds `0.0.0.0:18080`, not loopback.**
+  `chaos/k3d.yaml` declares `127.0.0.1:18080:80` so a fresh `make cluster-up` is correct,
+  but `k3d` has no `--port-remove`, so the running cluster keeps the wide binding until it
+  is recreated. The demo Ingress is `path: /` `Prefix`, which includes `/feature/` — the
+  **flagd UI**. For as long as this cluster lives, anyone on the LAN can flip the flags
+  that are the injector's mechanism and the fault ground truth. That is write access to
+  the experiment's independent variable. **Recreate the cluster before any scored run.**
+- **Which fault classes are in scope for the primary score** has no written answer, and
+  the probe path is not independent of all of them. Tracked in `OPEN_QUESTIONS.md`.
+- The oracle is unwritten: no checkout transaction, no SLO thresholds, no measured
+  per-class deadline, no `Inconclusive` ledger value.
+
 ## D-027 — Single-fault scoring is a real constraint, and it was never decided
 **Decided by:** the user, by asking why   **Date:** 2026-11-23
 **Verified by:** NOT VERIFIED — plan change only. The claim that the metric *requires*

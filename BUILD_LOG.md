@@ -750,3 +750,94 @@ the quiet way a whole evaluation becomes worthless.
   sidesteps this by piping to python. `probe-check` now calls a python module instead,
   which is better anyway.
 - Ruff's `S310` fires on **both** `urllib.request.Request` and `urlopen`, not just the open.
+
+---
+
+## 2026-11-23 (later still) — the flagd CPU burn has a cause and a one-line fix
+
+### What broke, and what it actually was
+
+The previous entry recorded `flagd` burning ~3.8 CPU cores at idle and said **"Not yet
+isolated. Find out which container before touching anything."** Done, and the answer makes
+the earlier entry's framing wrong in a useful way.
+
+**It is the `flagd` container, not the `flagd-ui` sidecar.** Per-container readings:
+`flagd` 3451m then 2544m, `flagd-ui` 3m both times, on 38–45Mi of memory. So it burns three
+cores on forty megabytes.
+
+**The cause is the cluster stop/start, and the signal is in flagd's own logs** — which the
+previous entry called "clean" because it read the *startup* lines and not the current tail:
+
+```
+timeout waiting for SETTINGS frames from 10.42.0.79:33268
+timeout waiting for SETTINGS frames from 10.42.0.90:40198
+```
+
+SETTINGS frames are the HTTP/2 handshake. Clients open TCP to flagd and never finish the
+handshake, so flagd spins on accept-and-time-out while every service that evaluates a flag
+blocks. That is the whole chain to the symptom: `product-catalog` logged
+`context deadline exceeded`, and `GET /api/products` was **0/12 at a 10 s timeout with every
+flag still `off`**.
+
+**Two hypotheses tested and rejected before the right one:**
+
+1. *The load generator is driving it.* Scaled `load-generator` to 0 and waited 60 s.
+   `flagd` went **up** (2544m to 3173m), `fraud-detection` barely moved (3740m to 3453m),
+   and node CPU **rose** to 10077m / 62%. Refuted. Worth recording because it is the
+   intuitive answer and it is wrong.
+2. *The OTel collector's memory pressure is the root cause.* The collector had settled by
+   then — 30m CPU, 229Mi, no recent `memory_limiter` or `refused` lines. The
+   `data refused due to high memory usage` messages were startup-transient. The collector
+   was a symptom of the CPU saturation, not its cause.
+
+**The fix is `kubectl rollout restart` on flagd and the services blocked behind it:**
+
+```bash
+kubectl -n otel-demo rollout restart deploy/flagd deploy/product-catalog deploy/fraud-detection
+```
+
+| | before | after |
+|---|---|---|
+| node CPU | 10077m (62%) | **295m (1%)** |
+| `flagd` | 3173m | off the top five |
+| `fraud-detection` | 3453m | off the top five |
+| `GET /api/products` | **0/12** (10 s timeouts) | **8/8 × HTTP 200** |
+
+A 34x drop in node CPU and a dead endpoint restored. **So the demo baseline *is* a viable
+ruler** — the previous entry's conclusion that it is not was true of the cluster as it
+stood and wrong as a property of the install.
+
+**The operational rule this produces, and it belongs in the runbook:** after any
+`k3d cluster stop`/`start`, the demo's HTTP/2 connections to flagd do not recover on their
+own. Restart flagd and its consumers, then confirm `/api/products` returns 200 **before
+measuring anything**. Pods showing `Running` and a `Ready` node are not sufficient evidence
+that this demo works; neither is `GET /` , which was 12/12 in the same minute that
+`/api/products` was 0/12.
+
+**Still unexplained and worth an hour later:** why the handshakes fail at all after a
+restart rather than being retried successfully, and whether a `flagd` readiness probe that
+actually exercises a flag evaluation would have caught it. A pod that is `Ready` while
+unable to serve its only purpose is a gap in the chart, and the injector depends on this
+component.
+
+**Unchanged from the previous entry:** `opensearch-0` still OOMKills against its own
+container limit (1063Mi), and the demo's **load generator remains scaled to 0**, which is
+what `docs/PLAN.md` M1 requires and which `chaos/up.ps1` never implemented — it passes no
+helm values at all, so the chart default left it on. The deployment is at 0 replicas on the
+live cluster now; a fresh `make cluster-up` will bring it back until `up.ps1` sets it.
+
+### What was built on top
+
+The explainer pass required by rule 11 found seven real defects in the first draft of the
+route, all fixed before merge and all listed in **D-028**. The two that mattered: the canary
+asserted nothing about its response body, so a routing change could have let it answer
+`200` *from the demo* and vouch for a path it never tested; and the two targets were sampled
+one after the other, so a hard-down store was graded against canary evidence up to two
+minutes stale. Both would have resurrected exactly the false reading the canary exists to
+prevent, and both were invisible in all three verified cases because each was a steady
+state. Sampling is now interleaved and the canary requires `Hostname:` in its body.
+
+`chaos/` is now inside `ruff` and `mypy --strict`, which it was not. `tests/test_probe_check.py`
+has 33 tests; the named invariant **a probe that cannot see must never return `FAILED`** was
+break-verified per CONSTRAINTS #5 — precedence disabled, `test_invariant_blind_probe_never_returns_failed`
+failed, restored, green.

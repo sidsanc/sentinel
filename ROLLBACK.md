@@ -105,6 +105,36 @@ comparing model names — a healthy primary already differs from its own request
 
 Newest first. One entry per irreversible-ish change.
 
+### 2026-11-23 · The recovery oracle's route: k3d host port, two Ingresses, a canary namespace
+**Change:** `chaos/k3d.yaml` (a `ports:` entry `127.0.0.1:18080:80` on the loadbalancer),
+`chaos/probe-ingress.yaml` (Ingress `sentinel-probe` in `otel-demo`),
+`chaos/probe-canary.yaml` (namespace `sentinel-probe`, a `PriorityClass`, a Deployment, a
+Service, an Ingress), `chaos/probe_check.py`, `tests/test_probe_check.py`, `Makefile`,
+`pyproject.toml`. No schema change and no migration.
+**Reversal:** `git revert` the commit, then remove the cluster objects, which a revert
+does **not** touch:
+```bash
+kubectl --context k3d-sentinel -n otel-demo delete ingress sentinel-probe
+kubectl --context k3d-sentinel delete namespace sentinel-probe
+kubectl --context k3d-sentinel delete priorityclass sentinel-probe-critical
+```
+**What can go wrong, and how it shows:**
+- **The host port cannot be removed from a running cluster.** `k3d` has no
+  `--port-remove`; `k3d cluster edit --port-add` only adds. The only reversal for the
+  port mapping is `make cluster-down && make cluster-up`, which reinstalls the demo
+  (several minutes) and loses cluster state. Budget for that rather than discovering it.
+- **The running LB binds `0.0.0.0:18080`, not loopback**, because the port was added with
+  `--port-add` rather than at create time. `chaos/k3d.yaml` is correct for a fresh
+  create. Until recreated, the demo store *and the flagd UI at `/feature/`* are reachable
+  from the LAN — i.e. the injector's mechanism is writable by anyone on the network.
+  Recreate the cluster before any scored run.
+- **Deleting the `sentinel-probe` namespace while the oracle is running** makes every
+  verdict `INCONCLUSIVE` rather than failing loudly, because that is the designed
+  response to a dead canary. If verdicts suddenly go all-inconclusive, check the canary
+  before suspecting the demo.
+- Reverting only the code and leaving the Ingresses in place is harmless but confusing:
+  `:18080` keeps serving the store with nothing to check it.
+
 ### 2026-10-21 · Dockerfile split into dev/runtime, non-root, lockfile enforced, ports on loopback
 **Change:** `Dockerfile` (stages `base`, `dev`, `runtime`; `COPY uv.lock`; `uv sync --locked`;
 user 10001), `docker-compose.yml` (`target: dev`; ports bound to 127.0.0.1).
