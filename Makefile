@@ -1,4 +1,4 @@
-.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean cluster-up cluster-down shop-forward
+.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean cluster-up cluster-down shop-forward probe-route probe-check
 
 # Every cluster target names its context explicitly. Starting Docker Desktop silently
 # repoints kubectl's current context to docker-desktop, so a bare kubectl here would
@@ -21,6 +21,8 @@ help:
 	@echo "make cluster-up     k3d + OpenTelemetry demo (M1)"
 	@echo "make cluster-down   delete the k3d cluster"
 	@echo "make shop-forward   port-forward the demo store to :8080"
+	@echo "make probe-route    apply the oracle's ingress + self-check canary"
+	@echo "make probe-check    verify the oracle's route without the API server"
 
 up:
 	docker compose up -d --wait
@@ -129,3 +131,16 @@ cluster-down:
 
 shop-forward:
 	kubectl --context $(KUBE_CONTEXT) --namespace otel-demo port-forward svc/frontend-proxy 8080:8080
+
+# The recovery oracle's route. Separate from cluster-up because the host port lives in
+# chaos/k3d.yaml (cluster create time) while the routes are ordinary objects.
+probe-route:
+	kubectl --context $(KUBE_CONTEXT) apply -f chaos/probe-ingress.yaml
+	kubectl --context $(KUBE_CONTEXT) apply -f chaos/probe-canary.yaml
+	kubectl --context $(KUBE_CONTEXT) -n sentinel-probe rollout status deploy/probe-canary --timeout=180s
+
+# Proves the probe can reach BOTH targets without the API server. The canary must answer
+# even when the demo does not -- that is what tells Failed from Inconclusive (D-026).
+probe-check:
+	python chaos/probe_check.py
+

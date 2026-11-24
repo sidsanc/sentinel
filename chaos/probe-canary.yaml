@@ -1,0 +1,98 @@
+# The oracle's self-check target.
+#
+# Why this exists: on the no-op arm, "the service is broken" and "my probe path is
+# broken" produce the identical observation from outside the cluster -- both are a
+# failed request. D-026 requires those be different verdicts: a service fault is
+# `Failed`, an unusable probe path is `Inconclusive`, and `Inconclusive` is never
+# counted as recovery. Without a control target the oracle cannot tell them apart,
+# and the no-op arm is exactly where losing that reading corrupts
+# `attributable = recovery(agent) - recovery(no-op)`.
+#
+# So the probe hits two targets each sample:
+#   /__sentinel_canary__  -> this pod   (never faulted; proves LB + traefik + routing)
+#   /api/...              -> the demo   (the thing under test)
+#
+#   canary OK, demo bad  -> Failed        (a real service fault)
+#   canary bad           -> Inconclusive  (we cannot measure; do not score)
+#
+# It lives OUTSIDE namespace otel-demo on purpose: no flagd flag and no demo
+# deployment rollback can reach it. A node-level infrastructure fault WILL take it
+# down too -- and that is correct, because in that case the probe genuinely cannot
+# measure the user-facing path either, so `Inconclusive` is the honest verdict.
+#
+# Deliberately tiny and pinned. It must never be a contributor to node pressure,
+# because node pressure is one of the faults it is here to detect.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentinel-probe
+  labels:
+    sentinel.dev/purpose: recovery-oracle-selfcheck
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe-canary
+  namespace: sentinel-probe
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: probe-canary
+  template:
+    metadata:
+      labels:
+        app: probe-canary
+    spec:
+      containers:
+        - name: whoami
+          # Pinned. A floating tag here would make the oracle's control target
+          # change under it without a commit.
+          image: traefik/whoami:v1.10.4
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 1m
+              memory: 8Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe-canary
+  namespace: sentinel-probe
+spec:
+  selector:
+    app: probe-canary
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel-probe-canary
+  namespace: sentinel-probe
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          # More specific than the demo's "/" prefix, so traefik prefers it.
+          - path: /__sentinel_canary__
+            pathType: Prefix
+            backend:
+              service:
+                name: probe-canary
+                port:
+                  number: 80

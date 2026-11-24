@@ -1,0 +1,42 @@
+# A route from the host to the demo store that does NOT go through the API server.
+#
+# Why this file exists (D-023, BUILD_LOG 2026-11-23): the recovery oracle must sit
+# outside the system under test's failure domain. Before this, the only host->cluster
+# route was `kubectl port-forward`, which proxies through the API server -- so an
+# apiserver fault would redden the probe independently of the injected fault, and the
+# no-op arm would lose its reading entirely.
+#
+# The path is now:   host:18080 -> k3d serverlb -> traefik -> frontend-proxy -> checkout
+#
+# This removes the CONTROL PLANE from the probe's path. It does not achieve full
+# isolation and the plan must not claim it does: traefik is an in-cluster pod, and the
+# probe still shares the Docker network and the host kernel with the cluster. That
+# residual dependency is the reason the probe runs a liveness self-check against this
+# same ingress before trusting a red reading -- see the oracle's three-valued verdict
+# (D-026): probe path down is `Inconclusive`, never `Failed`.
+#
+# Applied by `make probe-route`. The host port itself is declared in chaos/k3d.yaml.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sentinel-probe
+  namespace: otel-demo
+  labels:
+    app.kubernetes.io/managed-by: sentinel
+    sentinel.dev/purpose: recovery-oracle-route
+  annotations:
+    # The demo serves the store at /, so no rewriting. Keep this dumb on purpose:
+    # every transform here is a place the probe can lie about the app.
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend-proxy
+                port:
+                  number: 8080

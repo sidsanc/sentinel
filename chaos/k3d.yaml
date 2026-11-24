@@ -14,6 +14,16 @@ image: rancher/k3s:v1.35.5-k3s1
 kubeAPI:
   hostIP: "127.0.0.1"
   hostPort: "6550"
+# The recovery oracle's route in, and the reason it exists (D-023, BUILD_LOG 2026-11-23):
+# the probe must not reach the demo through the API server, because an apiserver fault
+# would then redden the probe independently of the injected fault and the no-op arm would
+# lose its reading. 18080 -> traefik -> frontend-proxy keeps the control plane out of the
+# path. Bound to loopback like kubeAPI above, so the demo store is not served to the LAN.
+# Routes are applied by `make probe-route`.
+ports:
+  - port: 127.0.0.1:18080:80
+    nodeFilters:
+      - loadbalancer
 options:
   k3d:
     wait: true

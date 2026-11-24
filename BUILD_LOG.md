@@ -646,3 +646,107 @@ a traffic-weighted degradation integral over ~6 *simultaneous* faults with 120 s
 resolution, measured from the app's entry point with the load generator **on**, whereas
 ours is a binary verdict on one isolated fault with the load generator **off**. The two
 numbers are not comparable the way D-025 assumed, which is better news than it sounds.
+
+---
+
+## 2026-11-23 (later) — the route is built and verified; the demo baseline is not a ruler yet
+
+### What was built, and what was actually run
+
+The probe route from the previous entry is **fixed and verified end to end**:
+
+```
+host:127.0.0.1:18080 -> k3d serverlb -> traefik -> frontend-proxy -> the demo
+```
+
+- `k3d cluster edit sentinel --port-add` mapped the host port. The cluster, the node and
+  the helm release survived; only the serverlb container was recreated.
+- `chaos/probe-ingress.yaml` routes `/` to `frontend-proxy`.
+- `chaos/probe-canary.yaml` is the oracle's **self-check target**: a pinned
+  `traefik/whoami:v1.10.4` in its own namespace `sentinel-probe`, reachable at
+  `/__sentinel_canary__`, with 8Mi requested so it can never be a cause of the node
+  pressure it exists to detect.
+- `chaos/probe_check.py` implements D-026's three-valued verdict over N samples with a
+  tolerated-failure count. Standard library only, deliberately: the thing that measures
+  the system under test should not share a dependency tree with it.
+- `make probe-route` and `make probe-check`.
+
+**Verified by running, not by reading** (CONSTRAINTS #1). All three verdicts were forced:
+
+| Condition | Canary | Store | Verdict | Exit |
+|---|---|---|---|---|
+| Healthy | 12/12 | 12/12 | `SUCCESSFUL` | 0 |
+| `frontend-proxy` scaled to 0 | 3/3 | 0/3 (HTTP 503) | `FAILED` | 1 |
+| Base URL pointed at a dead port | 0/3 | 0/3 | `INCONCLUSIVE` | 2 |
+
+The middle row is the one that matters and it is the break-verification of the design:
+with the store genuinely down the canary still answered 3/3, which is what lets the oracle
+say "the system is broken" instead of "I cannot see". `frontend-proxy` was scaled back to 1
+and the route re-verified `SUCCESSFUL` afterwards. A `file://` base URL is refused rather
+than reported as healthy, because that is the one lie a probe must never tell.
+
+Store latency through the new route: median **8-17 ms**, max 36 ms. Canary 4-11 ms.
+
+### What broke — the demo is red for its own reasons, and that blocks scoring
+
+This is the important half of the entry. **`GET /api/products` returned 0 successes out of
+12 samples, every one a 10-second timeout, with every flagd flag still `off`.** Nothing was
+injected. The cause is upstream of the route and the route is not implicated: `/` and the
+canary were 12/12 in the same minute.
+
+What is actually wrong with this install:
+
+1. **The `flagd` pod steadily burns ~3.8 CPU cores at idle** (3824m across three readings
+   five seconds apart; it briefly read 5390m, which was the node's entire load). Its own
+   logs are clean — startup lines only, no errors. **flagd is the mechanism the fault
+   injector drives**, so a pathological flagd is not a cosmetic problem: it is the
+   instrument. The `flagd` container's memory limit is 75Mi while the pod reports 222Mi
+   across its two containers, so the burn may belong to the `flagd-ui` sidecar rather than
+   flagd itself. **Not yet isolated. Find out which container before touching anything.**
+2. **The demo's load generator is RUNNING** (`load-generator`, 90m CPU, 513Mi).
+   `docs/PLAN.md` M1 states: *"The demo's own load generator is **off**, so the probe's
+   traffic is the only traffic."* It is not off. Every latency and error-rate number
+   measured on this cluster so far includes someone else's traffic, and the plan's
+   assumption has never held on this host.
+3. **The OpenTelemetry collector is refusing data.** `product-catalog`'s logs are wall-to-wall
+   `exporter export timeout: ... data refused due to high memory usage` and
+   `DeadlineExceeded`. An app whose telemetry export blocks is an app whose request handling
+   blocks, which is the most likely proximate cause of the `/api/products` timeouts.
+4. **`opensearch-0` is still OOMKilled in a loop** (exit 137, 5 restarts), as recorded in the
+   previous entry. Top memory consumers: opensearch 1061Mi, grafana 625Mi, kafka 577Mi,
+   load-generator 513Mi.
+5. Most demo pods restarted 2-8 times at cluster start. `product-catalog` 5, `grafana` 8,
+   `flagd` 5, `otel-collector-agent` 6, all with `lastTerminated=Unknown exit=255` — the
+   signature of the cluster being stopped underneath them, not of a crash loop.
+
+**The conclusion, and it is an M1 blocker nobody wrote down:** you cannot measure recovery
+attributable to an agent on a system that is red for its own reasons. A probe is only a
+ruler if the thing it measures is quiet when nothing is injected. Right now one scored
+endpoint is at a 100% failure rate with zero faults injected, so the false positive D-023
+warned about in theory is **present in practice, today, before any agent exists.**
+
+Stabilising the baseline is therefore M1's first task, ahead of the injector and ahead of
+the SLO thresholds, and it needs its own gate: *with nothing injected, the oracle returns
+`SUCCESSFUL` for N consecutive runs across all intended scored endpoints.* That gate does
+not exist in `docs/PLAN.md` and should.
+
+Do **not** set the SLO thresholds or measure a recovery deadline against the current
+install. Numbers taken now would encode this install's sickness as the baseline, which is
+the quiet way a whole evaluation becomes worthless.
+
+### Smaller things worth not rediscovering
+
+- `k3d cluster edit --port-add` binds `0.0.0.0` unless the mapping names an interface.
+  `chaos/k3d.yaml` now declares `127.0.0.1:18080:80`, matching the loopback binding already
+  used for `kubeAPI`, so a fresh `make cluster-up` is correct. **The live cluster's LB still
+  binds `0.0.0.0:18080` until the next cluster recreate** — k3d has no `--port-remove`.
+  The demo store is therefore reachable from the LAN on this host right now.
+- An Ingress with `path: /` and `pathType: Prefix` catches *everything*, so a 404 from it
+  proves the backend is alive rather than that traefik is. That is why the canary needs a
+  more specific path and its own backend; the first attempt at a "liveness check" was
+  measuring the demo and would have reported a dead probe path as a healthy one.
+- `make` on this host does not get a shell that can write to `/dev/null`, so
+  `curl -o /dev/null` inside a recipe fails with `curl: (23)`. The existing `smoke` target
+  sidesteps this by piping to python. `probe-check` now calls a python module instead,
+  which is better anyway.
+- Ruff's `S310` fires on **both** `urllib.request.Request` and `urlopen`, not just the open.
