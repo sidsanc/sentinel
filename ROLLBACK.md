@@ -105,6 +105,38 @@ comparing model names — a healthy primary already differs from its own request
 
 Newest first. One entry per irreversible-ish change.
 
+### 2026-11-24 · The demo's install pinned by a values file; flagd-ui removed; cluster recreated
+**Change:** `chaos/values-m1.yaml` (new — load generator off, flagd `cpu: 500m`,
+`flagd.sidecarContainers: []`, opensearch `2Gi`), `chaos/up.ps1` (passes `--values`, fatal
+if absent; `--kubeconfig-merge-default`), `chaos/flags.py` (new, read-only), `Makefile`
+(`flags` target; format gate widened to `chaos`), `Dockerfile` + `docker-compose.yml`
+(`chaos/` into the dev stage so the typecheck gate can read it). No schema change and no
+migration.
+**Reversal:** `git revert` the commit, then **recreate the cluster** — a revert does not
+touch a running release:
+```bash
+make cluster-down && make cluster-up && make probe-route
+```
+A `helm upgrade` back to chart defaults would also work but is **not** advised: it
+reinstates flagd-ui, i.e. an unauthenticated writer to the fault ground truth (D-030).
+**What can go wrong, and how it shows:**
+- **Reverting the file but not reinstalling leaves the cluster as it is.** Helm state is
+  not in git. `make flags` and `kubectl -n otel-demo get deploy flagd -o jsonpath=...` are
+  the ground truth for what is actually running; the repo is not.
+- **`/feature/` returns 503 by design.** The chart's own `NOTES.txt` still advertises a
+  "Feature Flags UI" after install — that text is static and now wrong. If you want flag
+  state, `make flags`. Do not reinstall flagd-ui to make the 503 go away.
+- **Flipping a flag now needs a restart.** Editing `configmap/flagd-config` alone changes
+  nothing — verified, 75 s and never. Follow it with
+  `kubectl -n otel-demo rollout restart deploy/flagd`. If an injected fault appears to do
+  nothing, check this before suspecting the fault.
+- **The cluster recreate is the only way to unbind a host port.** `k3d` has no
+  `--port-remove`. It reinstalls the demo (several minutes) and discards cluster state,
+  including flag state and any in-cluster injector state. There is no production data here.
+- **`make cluster-up` now rewrites your default kubeconfig's current context** to
+  `k3d-sentinel` (that is the `--kubeconfig-merge-default` fix). If you were pointing
+  `kubectl` elsewhere, it has moved.
+
 ### 2026-11-23 · The recovery oracle's route: k3d host port, two Ingresses, a canary namespace
 **Change:** `chaos/k3d.yaml` (a `ports:` entry `127.0.0.1:18080:80` on the loadbalancer),
 `chaos/probe-ingress.yaml` (Ingress `sentinel-probe` in `otel-demo`),

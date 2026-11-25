@@ -22,6 +22,116 @@ Format:
 
 ---
 
+## D-030 — The injector flips flags through the ConfigMap, and flagd-ui is removed
+**Decided by:** Claude Opus 5 (Claude Code), on the user's instruction to inspect, fix,
+test and re-evaluate
+**Date:** 2026-11-24
+**Verified by:** **VERIFIED BY RUNNING**, as a three-stage experiment against the live
+cluster (`adFailure`, chosen because it evaluates `STATIC` with no targeting rules):
+(1) baseline `off` in both the ConfigMap and flagd's OFREP answer; (2) ConfigMap patched
+to `on` and read back to confirm the write landed — flagd still served `off` **75 seconds
+later**; (3) `rollout restart deploy/flagd` — the new pod's `init-config` log showed it
+had copied `'on'`, and OFREP then served `on`. Reverted to `off` and re-verified at both
+levels. Also verified that `kubectl exec` is **not** an option: both containers are
+distroless, with no `/bin/sh` and no `ls` on `PATH`.
+**Status:** active — decides the injector's mechanism; the injector itself is unwritten
+
+### The decision
+
+The fault injector flips a flag by editing `configmap/flagd-config` and then restarting
+the flagd deployment. `flagd-ui` is not installed (`chaos/values-m1.yaml`).
+
+### Why the obvious options are closed
+
+flagd reads `file:./etc/flagd/demo.flagd.json`, and that path is an **emptyDir**, not the
+ConfigMap. An `init-config` initContainer copies the ConfigMap into it at pod start. So:
+
+| Candidate path | Verdict |
+|---|---|
+| Edit the ConfigMap alone | **Does not work.** The file flagd reads is a copy made at pod start. Verified: no propagation after 75s, and it never will. |
+| `kubectl exec` and write the file | **Impossible.** Both containers are distroless. |
+| flagd-ui's web app | Works, but see below. |
+| ConfigMap + `rollout restart` | **Works.** Verified at two independent levels. |
+
+### Why flagd-ui is removed rather than kept
+
+Two independent reasons, either sufficient:
+
+1. **It is an unauthenticated writer to our fault ground truth.** The write goes to a
+   shared emptyDir, not the API server, so there is no Role or RoleBinding in the
+   namespace — none is needed. Anyone who can reach the port can flip the flags that *are*
+   the injected fault, and **the apiserver audit log will never show it**. That audit
+   policy is a planned M1 artifact; it would have been blind to the one mutation that
+   matters most.
+2. **Its `SECRET_KEY_BASE` is hardcoded in the public chart.** Phoenix signs session and
+   LiveView tokens with it, so the signing key of every default install of this chart is
+   public. Rotating it would mean restating the whole sidecar block in our values and
+   pinning chart internals; removing a component we do not need is cheaper and total.
+
+Nothing depends on it: flag *evaluation* is flagd's own job on 8013/8016. Flag state is
+still readable — `make flags` (`chaos/flags.py`) asks flagd over OFREP and cannot write.
+
+### The cost, stated plainly
+
+**The injector's own mechanism perturbs the system under test.** A flagd restart is
+exactly the event that triggers the HTTP/2 `SETTINGS`-frame pathology recorded in
+BUILD_LOG 2026-11-23, and every flag-evaluating service blips while flagd is down. So
+every injection begins with a disturbance that is not the fault being measured.
+
+This is a measurement-validity problem, not a tidiness problem, and it is **not solved
+here**. One mitigation is already in place and one is required:
+
+- *In place:* flagd now has a CPU limit (D-029), so the pathology cannot become node
+  pressure, and node pressure is what kills the oracle's canary.
+- *Required before any scored run:* the oracle must not open its window until flagd is
+  `Ready` **and** an OFREP read confirms the new variant. Logged in `OPEN_QUESTIONS.md`.
+
+The alternative worth costing later is pointing flagd's `--uri` at the read-only ConfigMap
+mount so kubelet's own sync propagates the change with no restart. Untested — flagd's file
+watcher versus kubelet's symlink swap is exactly the kind of thing to verify rather than
+assume.
+
+---
+
+## D-029 — The demo's install is a contract, not chart defaults
+**Decided by:** Claude Opus 5 (Claude Code), on the user's instruction to inspect, fix,
+test and re-evaluate
+**Date:** 2026-11-24
+**Verified by:** **VERIFIED BY RUNNING.** Overrides checked three ways: `helm template`
+diffed against a default render before touching the cluster (load-generator Deployment and
+Service gone; flagd rendered with one container and no `SECRET_KEY_BASE`; `cpu: 500m`;
+opensearch `2Gi`); then applied to the live cluster through the patched `up.ps1` and
+re-read from the running objects; then the routes re-probed — `/` 200, `/api/products` 200,
+canary 200, `/feature/` **503**. `frontend-proxy` stayed healthy without either removed
+upstream. `ruff`, `ruff format` and `mypy --strict` clean over `src tests chaos`; 33 tests
+pass.
+**Status:** active
+
+### The decision
+
+`chaos/up.ps1` installs the OpenTelemetry demo with `--values chaos/values-m1.yaml`, and a
+missing values file is **fatal**. Four chart defaults are overridden, each naming the
+default it replaces so a chart bump fails loudly instead of silently reverting.
+
+### Why
+
+`up.ps1` passed **no values at all**, so every default applied. That is how the load
+generator came up ON while `docs/PLAN.md` M1 requires it off: not a bug anyone wrote, but
+the absence of a decision. A default that is fine for a demo is not automatically fine for
+a ruler, and the rig had never written down which defaults it was accepting.
+
+| Override | Chart default | Why it is wrong for a ruler |
+|---|---|---|
+| `load-generator.enabled: false` | `true`, 5 Locust users | Background load is an uncontrolled second variable in every trial, and it puts the probe in contention with it |
+| `flagd.resources.limits.cpu: 500m` | **no cpu limit at all** | Unbounded, flagd's restart pathology took ~3 cores and 62% of the node. Node pressure kills the oracle's canary, which makes the verdict `INCONCLUSIVE` in *both* arms and silently loses the trial |
+| `flagd.sidecarContainers: []` | a flagd-ui sidecar | See D-030 |
+| `opensearch.resources.limits.memory: 2Gi` | `1100Mi` | Was actively OOMKilling (5 restarts, the most recent the same day). A ruler may not have its own weather: an unprompted restart mid-trial is indistinguishable, on the no-op arm, from the injected fault doing something |
+
+The opensearch heap stays at `-Xms400m -Xmx400m` deliberately. This raises the ceiling the
+JVM is killed against; it does not hand OpenSearch more heap to fill.
+
+---
+
 ## D-028 — The oracle's route: control plane out of the path, canary in it
 **Decided by:** Claude Opus 5 (Claude Code), implementing the option recommended in
 `OPEN_QUESTIONS.md`, on the user's instruction to continue development

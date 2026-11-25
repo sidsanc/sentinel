@@ -1,0 +1,95 @@
+# Helm values for the M1 measurement rig.
+#
+# WHY THIS FILE EXISTS: chaos/up.ps1 installed the OpenTelemetry demo with no
+# values at all, so every default applied. Three of those defaults are wrong for
+# a measurement rig, and one is a security problem. A default that is fine for a
+# demo is not automatically fine for a ruler.
+#
+# Pinned against chart 0.42.6. Every override below names the default it changes,
+# so a chart bump that moves a key fails loudly instead of silently reverting.
+# Re-check all four on every chart bump.
+
+components:
+  # ---------------------------------------------------------------------------
+  # 1. The load generator must be OFF (docs/PLAN.md M1).
+  # ---------------------------------------------------------------------------
+  # Chart default: enabled: true, LOCUST_USERS=5 against frontend-proxy.
+  # The primary metric is recovery under an *injected* fault. Background load
+  # from Locust adds an uncontrolled, unrecorded second variable to every trial
+  # and puts the probe in contention with it. SRE-Marathon runs its load
+  # generator ON and traffic-weights its score; we do not, so our number is not
+  # their number (D-025, D-027) -- but it has to be the number we say it is.
+  load-generator:
+    enabled: false
+
+  # ---------------------------------------------------------------------------
+  # 2. flagd needs a CPU limit, and flagd-ui has to go.
+  # ---------------------------------------------------------------------------
+  flagd:
+    # Chart default: resources.limits.memory 75Mi and NO cpu limit.
+    #
+    # Verified 2026-11-24: after a `k3d cluster stop`/`start`, flagd's HTTP/2
+    # handshakes fail ("timeout waiting for SETTINGS frames"), the flagd
+    # container spins, and with no cpu limit it took ~3 cores -- node CPU
+    # 10077m, 62%, every flag-evaluating service blocked, /api/products 0/12.
+    #
+    # This is not a rare edge case for us: the injector's only available write
+    # path is ConfigMap + `rollout restart deploy/flagd` (see below), so the
+    # injector *itself* performs the triggering event on every injection.
+    # A limit here keeps a flagd pathology from becoming node pressure, and
+    # node pressure is what takes down the oracle's canary -- which makes the
+    # verdict INCONCLUSIVE in both arms and silently loses the trial.
+    # Bound the blast radius; do not let the demo starve the instrument.
+    resources:
+      limits:
+        cpu: 500m
+        memory: 75Mi
+
+    # Chart default: a flagd-ui sidecar on port 4000, reachable through
+    # frontend-proxy at /feature/, sharing the config-rw emptyDir read-write
+    # with flagd so the web app can rewrite the flag file.
+    #
+    # Removed, for two independent reasons:
+    #
+    #  (a) It is an unauthenticated writer to our fault ground truth. There is
+    #      no Role or RoleBinding in this namespace -- none is needed, because
+    #      the write goes to a shared emptyDir, not the API server. So anyone
+    #      who can reach the UI can flip the flags that *are* the injected
+    #      fault, and the apiserver audit log will never show it. For a
+    #      measurement rig whose ground truth is flag state, that is
+    #      disqualifying regardless of who can currently reach the port.
+    #
+    #  (b) Its SECRET_KEY_BASE is hardcoded in the public chart
+    #      (values.yaml, components.flagd.sidecarContainers[0].env). Phoenix
+    #      signs session and LiveView tokens with it, so the signing key for
+    #      every default install of this chart is public. We do not need the
+    #      component, so removing it beats rotating a key we would then have to
+    #      restate -- and restating the whole sidecar block to change one env
+    #      var would pin chart internals in our values file.
+    #
+    # Nothing else depends on it: flag *evaluation* is flagd's own job on ports
+    # 8013/8016, and `mountedEmptyDirs` + the init-config initContainer are
+    # separate value keys that still populate the file flagd reads.
+    # Inspect flags read-only with `make flags` instead.
+    sidecarContainers: []
+
+# -----------------------------------------------------------------------------
+# 3. opensearch OOMKills against its own limit.
+# -----------------------------------------------------------------------------
+# Chart default: resources.limits.memory 1100Mi with opensearchJavaOpts
+# "-Xms400m -Xmx400m". Observed 5 restarts, lastState=OOMKilled, most recently
+# 2026-11-24T07:32:28Z -- an active recurring condition, not history. A 400m
+# heap needs more than 1100Mi once JVM metaspace, thread stacks and Netty
+# direct buffers are counted, and the gap widens with ingest volume.
+#
+# Why it matters for M1 and not just for tidiness: an unprompted OOMKill
+# restarts a pod mid-trial. On the no-op arm that is indistinguishable from
+# the injected fault doing something, and on either arm it perturbs the system
+# under test at a time nobody recorded. A ruler may not have its own weather.
+#
+# The heap stays at 400m deliberately -- this raises the ceiling the JVM is
+# killed against, it does not give OpenSearch more heap to fill.
+opensearch:
+  resources:
+    limits:
+      memory: 2Gi

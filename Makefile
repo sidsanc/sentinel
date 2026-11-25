@@ -1,4 +1,4 @@
-.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean cluster-up cluster-down shop-forward probe-route probe-check
+.PHONY: help up down migrate preflight preflight-strict fallback-rate check-docker-strict dev-host logs test test-docker lint fmt typecheck typecheck-docker check check-docker smoke trace clean cluster-up cluster-down shop-forward probe-route probe-check flags soak
 
 # Every cluster target names its context explicitly. Starting Docker Desktop silently
 # repoints kubectl's current context to docker-desktop, so a bare kubectl here would
@@ -23,6 +23,8 @@ help:
 	@echo "make shop-forward   port-forward the demo store to :8080"
 	@echo "make probe-route    apply the oracle's ingress + self-check canary"
 	@echo "make probe-check    verify the oracle's route without the API server"
+	@echo "make flags          read flagd flag state (read-only; the fault ground truth)"
+	@echo "make soak           quiet-baseline gate: 35 min, must be SUCCESSFUL every tick"
 
 up:
 	docker compose up -d --wait
@@ -95,10 +97,10 @@ test-docker:
 
 lint:
 	uv run ruff check src tests chaos
-	uv run ruff format --check src tests
+	uv run ruff format --check src tests chaos
 
 fmt:
-	uv run ruff format src tests
+	uv run ruff format src tests chaos
 	uv run ruff check --fix src tests chaos
 
 typecheck:
@@ -143,4 +145,16 @@ probe-route:
 # even when the demo does not -- that is what tells Failed from Inconclusive (D-026).
 probe-check:
 	python chaos/probe_check.py
+
+# Read-only. flagd-ui is intentionally not installed (chaos/values-m1.yaml), so there is
+# no web UI and no unauthenticated writer to the fault ground truth. This goes through
+# the API server, which is fine for a human diagnostic and NOT fine for the oracle.
+flags:
+	python chaos/flags.py
+
+# The quiet-baseline gate (docs/PLAN.md M1). Exit 0 only if EVERY tick is SUCCESSFUL.
+# Do not set an SLO threshold or measure a recovery deadline until this passes:
+# a single green probe-check shows one moment, not a quiet rig.
+soak:
+	python chaos/soak.py --out soak-rows.json
 
