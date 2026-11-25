@@ -841,3 +841,139 @@ state. Sampling is now interleaved and the canary requires `Hostname:` in its bo
 has 33 tests; the named invariant **a probe that cannot see must never return `FAILED`** was
 break-verified per CONSTRAINTS #5 — precedence disabled, `test_invariant_blind_probe_never_returns_failed`
 failed, restored, green.
+
+
+---
+
+## 2026-11-24 — Five bugs in the rig, four of them in things that had never been re-run
+
+Asked to inspect, fix, test and soak. The three known open items turned out to have two
+more behind them, and both of those were in **the gates themselves**.
+
+### What broke
+
+**1. `make typecheck-docker` had never typechecked `chaos/`.** It failed outright:
+`mypy: error: Cannot read file 'chaos': No such file or directory`. `chaos/` is in
+`pyproject.toml`'s mypy `files`, but it was neither `COPY`d into the dev image nor mounted
+by `docker-compose.yml`, so the gate could not see it. The previous session reported this
+gate green. **It was not green; it was broken, and a broken gate reports nothing.** Fixed
+with `COPY chaos ./chaos` in the **dev stage only** (operational tooling must not ship in
+`runtime`) and a `./chaos:/app/chaos` mount. Now reads 13 files and passes.
+
+Same class of gap one layer out: `ruff format --check` covered only `src tests`, so
+`chaos/` formatting was ungated even after the explainer pass widened `ruff check` and
+`mypy`. Widened; one file needed reformatting.
+
+**2. `chaos/up.ps1` was not idempotent and had never been run twice.** Re-running it
+stopped at the context guard: `kubectl context is 'docker-desktop', expected
+'k3d-sentinel'`. Cause: `k3d kubeconfig merge $cluster --kubeconfig-switch-context`
+without `--kubeconfig-merge-default` writes to k3d's **own**
+`~/.config/k3d/kubeconfig-sentinel.yaml` and switches the context *in that file*, leaving
+the default kubeconfig untouched. `k3d cluster create` merges and switches by itself,
+which is why only a re-run could expose it. Confirmed against `k3d kubeconfig merge
+--help` rather than docs. This is also why the load-generator values bug survived: nobody
+could re-run the installer.
+
+**3. flagd has no CPU limit.** The chart ships `resources.limits.memory: 75Mi` and no cpu
+limit at all. That is the missing half of yesterday's root cause: the `SETTINGS`-frame
+spin could take ~3 cores because nothing stopped it. Now `cpu: 500m`.
+
+**4. flagd-ui ships a hardcoded `SECRET_KEY_BASE` in the public chart**, and is an
+unauthenticated writer to our fault ground truth whose writes the apiserver audit log can
+never see. Removed. See **D-030**.
+
+**5. `opensearch-0` OOMKills were current, not historical** — 5 restarts, most recent
+`2026-11-24T07:32:28Z`. Limit raised `1100Mi` → `2Gi`, heap deliberately unchanged.
+
+### What the flag experiment settled
+
+Both flagd containers are **distroless** — no `/bin/sh`, no `ls`. So `kubectl exec` cannot
+write the flag file, which closed the obvious injector path and forced the question of how
+a fault gets injected at all. Measured, with `adFailure` (evaluates `STATIC`, no targeting
+rules to confuse the reading):
+
+| Step | Result |
+|---|---|
+| ConfigMap patched to `on`, read back to confirm the write landed | flagd still served `off` **75 s later** |
+| `rollout restart deploy/flagd` | new pod's `init-config` log shows `'on'`; OFREP serves `on` |
+| revert to `off` + restart | `off` at both levels |
+
+The ConfigMap edit *never* propagates on its own: flagd reads an emptyDir copy that the
+`init-config` initContainer makes at pod start. So the injector is ConfigMap + restart
+(**D-030**) — declarative and apiserver-auditable, at the price that **the injector's own
+mechanism triggers the flagd pathology on every injection.** That is why the CPU limit is
+a requirement and not a nicety.
+
+Useful by-product: `POST /ofrep/v1/evaluate/flags` returns every flag in one call, which
+is an authoritative ground-truth reader that cannot write. It is now `make flags`.
+
+### Two mistakes of my own, worth recording
+
+**The first flag experiment was wrong twice over** and I nearly believed it. `kubectl
+port-forward` binds to a *pod*, so the restart killed the forward and the post-restart
+read failed with `RemoteDisconnected` — which looks exactly like "flagd is broken". And I
+read the init log from `.items[0]`, which during a rollout is whichever pod sorts first,
+not the new one; it reported `'off'` after I had patched `'on'`. Both artefacts of the
+harness, neither of flagd. Re-run with a fresh forward per read and the running pod
+selected by phase and creation time, the result was unambiguous. **A measurement rig's own
+instruments fail the same way the thing it measures does** — which is the entire argument
+for the oracle's canary, met again from the other side.
+
+**`chaos/flags.py` sorted dicts** with no key. `sorted()` on dicts raises `TypeError`;
+caught before the gates, but ruff and mypy both passed it.
+
+### Verified by running
+
+- `helm template` diffed against a default render **before** touching the cluster: both
+  load-generator objects gone, flagd one container, no `SECRET_KEY_BASE`, `cpu: 500m`,
+  opensearch `2Gi`.
+- Applied to the live cluster via the patched `up.ps1`, then re-read from running objects.
+  `frontend-proxy` stayed healthy with **both** removed upstreams: `/` 200,
+  `/api/products` 200, canary 200, `/feature/` **503**. The risk that envoy would refuse
+  to start without them was unfounded — now tested, not assumed.
+- Cluster recreated to fix the LAN binding. `docker port` went from
+  `0.0.0.0:18080` + `[::]:18080` to a single `127.0.0.1:18080`; `netstat` shows one
+  loopback listener where there were three; the LAN and tailnet addresses now refuse.
+  **The exposure was worse than recorded** — `/feature/` answered 200 on the Tailscale
+  address too, so it was the tailnet and not just the local subnet.
+- `make flags` on the fresh install: 18 flags, **all off** — the quiet baseline.
+- Gates: `ruff check` and `ruff format --check` clean over `src tests chaos`;
+  `mypy --strict` **14 files**; `make check-docker` green end to end — preflight OK on
+  both models, **86 tests pass**.
+
+### The soak, and the one result that changed a conclusion
+
+Promoted the throwaway soak script into `chaos/soak.py` + `make soak`, because evidence
+that lives in a temp directory is not evidence anyone can re-run. It is the quiet-baseline
+gate `docs/PLAN.md` M1 asks for, and it exits non-zero unless **every** tick is
+`SUCCESSFUL`. **Break-verified:** `frontend-proxy` scaled to 0 → `FAIL (0/2 SUCCESSFUL)`,
+exit 1, `/api/products 503`; restored and green again.
+
+35 ticks over 36 minutes on the fresh cluster:
+
+| Watched | Result |
+|---|---|
+| oracle verdict | **SUCCESSFUL 35/35** |
+| `/api/products` | **200 × 35** |
+| LB binding | `127.0.0.1:18080` × 35 |
+| opensearch restarts | 0 → 0 |
+| namespace restarts | 3 → 3 (unchanged) |
+| flagd cpu | 1m on 34 ticks, 4m on one — against its new 500m limit |
+| node cpu | min 265m, median 285m, max 1163m |
+
+All three verdicts were then re-forced on this cluster: healthy `SUCCESSFUL`;
+`frontend-proxy` at 0 gives canary 3/3 + store 0/3 `FAILED` (HTTP 503); a dead port gives
+`INCONCLUSIVE`. The canary still separates the two.
+
+**The conclusion that changed: the opensearch fix is a postponement, not a fix.** RSS went
+1249Mi → 1284Mi, a steady **+64Mi/hour**, with 764Mi of headroom left — about **12 hours**
+to 2Gi, against an old kill cadence of roughly one a day. Two things follow. The raise was
+*necessary* and not precautionary, because RSS is already above the old 1100Mi limit, which
+is precisely why it was being killed. And "no restarts in 36 minutes" is worthless as proof
+of a fix for a daily failure; `soak.py` now prints the trend and the words **NOT FIXED,
+POSTPONED** rather than letting a green run imply more than it shows.
+
+Two bugs in my own soak harness, both caught before the numbers were believed:
+`/api/products` summarised as `200=0` while every row read 200 (stringified keys counted
+against int values), and an MSYS-style `/c/Users/...` path that bash accepts and Python on
+Windows does not, which killed the first run at tick 1.

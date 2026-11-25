@@ -6,7 +6,7 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-11-23 · by Claude Opus 5 (Claude Code), oracle route built (PR open); flagd burn root-caused
+**Last updated:** 2026-11-24 · by Claude Opus 5 (Claude Code), five rig bugs fixed and soaked; cluster recreated on loopback
 
 ## Where we are
 
@@ -62,29 +62,47 @@ trustworthy. All three verdicts were forced live; the named invariant is break-v
 `chaos/` is now inside ruff and mypy. **The oracle itself is still unwritten** — no
 checkout transaction, no SLO thresholds, no measured per-class deadline.
 
+**The rig's install is now a contract (D-029), and the injector has a decided mechanism
+(D-030).** `chaos/values-m1.yaml` pins four overrides and `up.ps1` fails if it is missing.
+The three open items from 2026-11-23 are **closed**: the LB binds loopback again, the load
+generator is gone from the chart rather than scaled to 0, and flagd finally has a CPU
+limit. `flagd-ui` is **not installed** — it was an unauthenticated writer to the fault
+ground truth whose writes no audit log could see. Read flags with `make flags`.
+
 ## READ THIS BEFORE MEASURING ANYTHING
 
-1. **After any `k3d cluster stop`/`start`, flagd does not recover.** Its HTTP/2 handshakes
-   fail (`timeout waiting for SETTINGS frames`), it burns ~3 CPU cores, and every service
-   that evaluates a flag blocks. `GET /api/products` sat at **0/12** with no fault
-   injected. Fix, and confirm, every time:
+1. **To inject a fault, editing the ConfigMap is not enough.** Flip a flag with
+   `kubectl -n otel-demo edit configmap flagd-config`, then
+   `kubectl -n otel-demo rollout restart deploy/flagd`. Verified 2026-11-24: the edit
+   alone **never** propagates — flagd reads a copy the `init-config` initContainer makes
+   into an emptyDir at pod start. Confirm with `make flags`, which asks flagd itself over
+   OFREP and cannot write. If an injected fault seems to do nothing, check this first.
+2. **That restart is itself a disturbance, and the oracle has no settle gate yet.** A
+   flagd restart is the exact trigger for the HTTP/2 `SETTINGS`-frame pathology below, and
+   every flag-evaluating service blips while flagd is down. So every trial currently opens
+   with a perturbation that is not the fault being measured. **Do not score a run until
+   the oracle waits for flagd `Ready` *and* an OFREP read confirming the new variant.**
+   Logged in `OPEN_QUESTIONS.md`.
+3. **After a `k3d cluster stop`/`start`, flagd still does not recover by itself.** Its
+   HTTP/2 handshakes fail (`timeout waiting for SETTINGS frames`) and every service that
+   evaluates a flag blocks. The 2026-11-24 CPU limit means it can no longer take ~3 cores
+   and the whole node with it, so the *blast radius* is bounded — **the pathology is not
+   fixed.** Still the remedy:
    ```bash
-   kubectl --context k3d-sentinel -n otel-demo rollout restart \
-     deploy/flagd deploy/product-catalog deploy/fraud-detection
-   curl -sS -o /dev/null -w '%{http_code}
-' http://127.0.0.1:18080/api/products   # want 200
+   kubectl --context k3d-sentinel -n otel-demo rollout restart      deploy/flagd deploy/product-catalog deploy/fraud-detection
+   make probe-check && make flags
    ```
-   Node CPU drops ~34x and the endpoint returns. **`Running` pods and a `Ready` node are
-   not evidence this demo works**, and neither is `GET /` — it was 12/12 in the same
-   minute `/api/products` was 0/12.
-2. **The live cluster's LB binds `0.0.0.0:18080`, so the flagd UI at `/feature/` is
-   reachable from the LAN** — anyone on the network can flip the injector's flags, which
-   are the fault ground truth. `chaos/k3d.yaml` declares loopback and is correct for a
-   fresh create, but `k3d` has no `--port-remove`. **Recreate the cluster before any
-   scored run.**
-3. **`chaos/up.ps1` passes no helm values at all**, so the demo's load generator comes up
-   ON although PLAN M1 requires it off. It is scaled to 0 on the live cluster; a fresh
-   `cluster-up` will bring it back until `up.ps1` sets the value.
+   **`Running` pods and a `Ready` node are not evidence this demo works**, and neither is
+   `GET /` — it was 12/12 in the same minute `/api/products` was 0/12. Check
+   `/api/products`.
+4. **opensearch: the 2Gi raise POSTPONES the OOMKill, it does not fix it.** Measured
+   over a 35-tick soak: RSS 1249Mi -> 1284Mi, **+64Mi/hour** and still climbing. It is
+   already above the old 1100Mi limit, which is why it was being killed; with 764Mi of
+   headroom left it would reach 2Gi in **~12 hours**, and the old kill cadence was about
+   one a day. Zero restarts in 35 minutes is consistent with that and proves nothing.
+   **Any scored run longer than a few hours must watch `opensearch-0`'s restart count**,
+   or opensearch needs a real decision (retention, heap, or disabling it for M1 runs).
+   Logged in `OPEN_QUESTIONS.md`.
 
 **Next action:** M1's injector, then the real oracle (checkout transaction + measured
 thresholds) in the three-valued vocabulary, then the blind baseline arm, per D-023.
@@ -97,10 +115,11 @@ prerequisite, not an M5 chore.
 ```bash
 make up                  # Postgres + Jaeger + API, then migrations
 make check-docker        # lint + mypy --strict + preflight + 53 tests   <- use this
-make cluster-up          # k3d sentinel + otel-demo chart 0.42.6
-make shop-forward        # store :8080, flags :8080/feature/
+make cluster-up          # k3d sentinel + otel-demo 0.42.6 WITH chaos/values-m1.yaml
+make shop-forward        # store :8080. NOT a measurement path; /feature/ is 503 now
 make probe-route         # the oracle ingress + self-check canary
 make probe-check         # verify the route without the API server (3-valued)
+make flags               # read flagd flag state (read-only; the fault ground truth)
 make cluster-down        # delete the k3d cluster
 make fallback-rate       # share of answers in the last 24h served by the FALLBACK model
 make smoke               # one alert end to end
