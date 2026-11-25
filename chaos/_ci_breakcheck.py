@@ -1,20 +1,17 @@
 """TEMPORARY. Break-verification of the CI gate itself (CONSTRAINTS #5).
 
-This file is deliberately broken in two independent ways so that the new
-workflow can be shown to FAIL, not merely to run. It is removed in the very
-next commit. A gate that has only ever been seen green is not a gate.
+Round 2. Round 1 was broken two ways at once and `ruff format --check` failed
+first, so the job stopped and `mypy --strict` never ran -- which means round 1
+proved only the format gate fires. mypy is the gate that was silently broken
+for chaos/ in the first place, so it is the one that most needs proving.
 
-  1. formatting violation  -> `ruff format --check` must fail
-  2. return-type violation -> `mypy --strict` must fail
+This file is therefore deliberately format-CLEAN and type-BROKEN, so the run
+must reach the mypy step and fail there. Removed in the very next commit.
 """
 
 from __future__ import annotations
 
 
-def deliberately_misformatted(   a: int,b: int ) ->   int:
-    x   =    a+b
-    return   x
-
-
 def wrong_return_type() -> int:
+    """Annotated `int`, returns `str`. mypy --strict must reject this."""
     return "this is a str, not an int"
