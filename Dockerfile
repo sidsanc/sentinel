@@ -44,6 +44,11 @@ RUN uv sync --locked
 
 COPY migrations ./migrations
 COPY tests ./tests
+# chaos/ is in pyproject's mypy `files`, so the typecheck gate reads it from here.
+# Without this COPY, `make typecheck-docker` failed with "Cannot read file 'chaos'"
+# and the strict typecheck of chaos/ had never actually run in the container.
+# DEV STAGE ONLY: operational tooling must not ship in runtime.
+COPY chaos ./chaos
 RUN chown -R sentinel:sentinel /app
 USER sentinel
 
