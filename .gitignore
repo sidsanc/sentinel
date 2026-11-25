@@ -7,3 +7,6 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 bench/results.json
+
+# soak output: a measurement, not source
+soak-rows.json

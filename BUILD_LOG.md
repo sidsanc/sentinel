@@ -646,3 +646,334 @@ a traffic-weighted degradation integral over ~6 *simultaneous* faults with 120 s
 resolution, measured from the app's entry point with the load generator **on**, whereas
 ours is a binary verdict on one isolated fault with the load generator **off**. The two
 numbers are not comparable the way D-025 assumed, which is better news than it sounds.
+
+---
+
+## 2026-11-23 (later) — the route is built and verified; the demo baseline is not a ruler yet
+
+### What was built, and what was actually run
+
+The probe route from the previous entry is **fixed and verified end to end**:
+
+```
+host:127.0.0.1:18080 -> k3d serverlb -> traefik -> frontend-proxy -> the demo
+```
+
+- `k3d cluster edit sentinel --port-add` mapped the host port. The cluster, the node and
+  the helm release survived; only the serverlb container was recreated.
+- `chaos/probe-ingress.yaml` routes `/` to `frontend-proxy`.
+- `chaos/probe-canary.yaml` is the oracle's **self-check target**: a pinned
+  `traefik/whoami:v1.10.4` in its own namespace `sentinel-probe`, reachable at
+  `/__sentinel_canary__`, with 8Mi requested so it can never be a cause of the node
+  pressure it exists to detect.
+- `chaos/probe_check.py` implements D-026's three-valued verdict over N samples with a
+  tolerated-failure count. Standard library only, deliberately: the thing that measures
+  the system under test should not share a dependency tree with it.
+- `make probe-route` and `make probe-check`.
+
+**Verified by running, not by reading** (CONSTRAINTS #1). All three verdicts were forced:
+
+| Condition | Canary | Store | Verdict | Exit |
+|---|---|---|---|---|
+| Healthy | 12/12 | 12/12 | `SUCCESSFUL` | 0 |
+| `frontend-proxy` scaled to 0 | 3/3 | 0/3 (HTTP 503) | `FAILED` | 1 |
+| Base URL pointed at a dead port | 0/3 | 0/3 | `INCONCLUSIVE` | 2 |
+
+The middle row is the one that matters and it is the break-verification of the design:
+with the store genuinely down the canary still answered 3/3, which is what lets the oracle
+say "the system is broken" instead of "I cannot see". `frontend-proxy` was scaled back to 1
+and the route re-verified `SUCCESSFUL` afterwards. A `file://` base URL is refused rather
+than reported as healthy, because that is the one lie a probe must never tell.
+
+Store latency through the new route: median **8-17 ms**, max 36 ms. Canary 4-11 ms.
+
+### What broke — the demo is red for its own reasons, and that blocks scoring
+
+This is the important half of the entry. **`GET /api/products` returned 0 successes out of
+12 samples, every one a 10-second timeout, with every flagd flag still `off`.** Nothing was
+injected. The cause is upstream of the route and the route is not implicated: `/` and the
+canary were 12/12 in the same minute.
+
+What is actually wrong with this install:
+
+1. **The `flagd` pod steadily burns ~3.8 CPU cores at idle** (3824m across three readings
+   five seconds apart; it briefly read 5390m, which was the node's entire load). Its own
+   logs are clean — startup lines only, no errors. **flagd is the mechanism the fault
+   injector drives**, so a pathological flagd is not a cosmetic problem: it is the
+   instrument. The `flagd` container's memory limit is 75Mi while the pod reports 222Mi
+   across its two containers, so the burn may belong to the `flagd-ui` sidecar rather than
+   flagd itself. **Not yet isolated. Find out which container before touching anything.**
+2. **The demo's load generator is RUNNING** (`load-generator`, 90m CPU, 513Mi).
+   `docs/PLAN.md` M1 states: *"The demo's own load generator is **off**, so the probe's
+   traffic is the only traffic."* It is not off. Every latency and error-rate number
+   measured on this cluster so far includes someone else's traffic, and the plan's
+   assumption has never held on this host.
+3. **The OpenTelemetry collector is refusing data.** `product-catalog`'s logs are wall-to-wall
+   `exporter export timeout: ... data refused due to high memory usage` and
+   `DeadlineExceeded`. An app whose telemetry export blocks is an app whose request handling
+   blocks, which is the most likely proximate cause of the `/api/products` timeouts.
+4. **`opensearch-0` is still OOMKilled in a loop** (exit 137, 5 restarts), as recorded in the
+   previous entry. Top memory consumers: opensearch 1061Mi, grafana 625Mi, kafka 577Mi,
+   load-generator 513Mi.
+5. Most demo pods restarted 2-8 times at cluster start. `product-catalog` 5, `grafana` 8,
+   `flagd` 5, `otel-collector-agent` 6, all with `lastTerminated=Unknown exit=255` — the
+   signature of the cluster being stopped underneath them, not of a crash loop.
+
+**The conclusion, and it is an M1 blocker nobody wrote down:** you cannot measure recovery
+attributable to an agent on a system that is red for its own reasons. A probe is only a
+ruler if the thing it measures is quiet when nothing is injected. Right now one scored
+endpoint is at a 100% failure rate with zero faults injected, so the false positive D-023
+warned about in theory is **present in practice, today, before any agent exists.**
+
+Stabilising the baseline is therefore M1's first task, ahead of the injector and ahead of
+the SLO thresholds, and it needs its own gate: *with nothing injected, the oracle returns
+`SUCCESSFUL` for N consecutive runs across all intended scored endpoints.* That gate does
+not exist in `docs/PLAN.md` and should.
+
+Do **not** set the SLO thresholds or measure a recovery deadline against the current
+install. Numbers taken now would encode this install's sickness as the baseline, which is
+the quiet way a whole evaluation becomes worthless.
+
+### Smaller things worth not rediscovering
+
+- `k3d cluster edit --port-add` binds `0.0.0.0` unless the mapping names an interface.
+  `chaos/k3d.yaml` now declares `127.0.0.1:18080:80`, matching the loopback binding already
+  used for `kubeAPI`, so a fresh `make cluster-up` is correct. **The live cluster's LB still
+  binds `0.0.0.0:18080` until the next cluster recreate** — k3d has no `--port-remove`.
+  The demo store is therefore reachable from the LAN on this host right now.
+- An Ingress with `path: /` and `pathType: Prefix` catches *everything*, so a 404 from it
+  proves the backend is alive rather than that traefik is. That is why the canary needs a
+  more specific path and its own backend; the first attempt at a "liveness check" was
+  measuring the demo and would have reported a dead probe path as a healthy one.
+- `make` on this host does not get a shell that can write to `/dev/null`, so
+  `curl -o /dev/null` inside a recipe fails with `curl: (23)`. The existing `smoke` target
+  sidesteps this by piping to python. `probe-check` now calls a python module instead,
+  which is better anyway.
+- Ruff's `S310` fires on **both** `urllib.request.Request` and `urlopen`, not just the open.
+
+---
+
+## 2026-11-23 (later still) — the flagd CPU burn has a cause and a one-line fix
+
+### What broke, and what it actually was
+
+The previous entry recorded `flagd` burning ~3.8 CPU cores at idle and said **"Not yet
+isolated. Find out which container before touching anything."** Done, and the answer makes
+the earlier entry's framing wrong in a useful way.
+
+**It is the `flagd` container, not the `flagd-ui` sidecar.** Per-container readings:
+`flagd` 3451m then 2544m, `flagd-ui` 3m both times, on 38–45Mi of memory. So it burns three
+cores on forty megabytes.
+
+**The cause is the cluster stop/start, and the signal is in flagd's own logs** — which the
+previous entry called "clean" because it read the *startup* lines and not the current tail:
+
+```
+timeout waiting for SETTINGS frames from 10.42.0.79:33268
+timeout waiting for SETTINGS frames from 10.42.0.90:40198
+```
+
+SETTINGS frames are the HTTP/2 handshake. Clients open TCP to flagd and never finish the
+handshake, so flagd spins on accept-and-time-out while every service that evaluates a flag
+blocks. That is the whole chain to the symptom: `product-catalog` logged
+`context deadline exceeded`, and `GET /api/products` was **0/12 at a 10 s timeout with every
+flag still `off`**.
+
+**Two hypotheses tested and rejected before the right one:**
+
+1. *The load generator is driving it.* Scaled `load-generator` to 0 and waited 60 s.
+   `flagd` went **up** (2544m to 3173m), `fraud-detection` barely moved (3740m to 3453m),
+   and node CPU **rose** to 10077m / 62%. Refuted. Worth recording because it is the
+   intuitive answer and it is wrong.
+2. *The OTel collector's memory pressure is the root cause.* The collector had settled by
+   then — 30m CPU, 229Mi, no recent `memory_limiter` or `refused` lines. The
+   `data refused due to high memory usage` messages were startup-transient. The collector
+   was a symptom of the CPU saturation, not its cause.
+
+**The fix is `kubectl rollout restart` on flagd and the services blocked behind it:**
+
+```bash
+kubectl -n otel-demo rollout restart deploy/flagd deploy/product-catalog deploy/fraud-detection
+```
+
+| | before | after |
+|---|---|---|
+| node CPU | 10077m (62%) | **295m (1%)** |
+| `flagd` | 3173m | off the top five |
+| `fraud-detection` | 3453m | off the top five |
+| `GET /api/products` | **0/12** (10 s timeouts) | **8/8 × HTTP 200** |
+
+A 34x drop in node CPU and a dead endpoint restored. **So the demo baseline *is* a viable
+ruler** — the previous entry's conclusion that it is not was true of the cluster as it
+stood and wrong as a property of the install.
+
+**The operational rule this produces, and it belongs in the runbook:** after any
+`k3d cluster stop`/`start`, the demo's HTTP/2 connections to flagd do not recover on their
+own. Restart flagd and its consumers, then confirm `/api/products` returns 200 **before
+measuring anything**. Pods showing `Running` and a `Ready` node are not sufficient evidence
+that this demo works; neither is `GET /` , which was 12/12 in the same minute that
+`/api/products` was 0/12.
+
+**Still unexplained and worth an hour later:** why the handshakes fail at all after a
+restart rather than being retried successfully, and whether a `flagd` readiness probe that
+actually exercises a flag evaluation would have caught it. A pod that is `Ready` while
+unable to serve its only purpose is a gap in the chart, and the injector depends on this
+component.
+
+**Unchanged from the previous entry:** `opensearch-0` still OOMKills against its own
+container limit (1063Mi), and the demo's **load generator remains scaled to 0**, which is
+what `docs/PLAN.md` M1 requires and which `chaos/up.ps1` never implemented — it passes no
+helm values at all, so the chart default left it on. The deployment is at 0 replicas on the
+live cluster now; a fresh `make cluster-up` will bring it back until `up.ps1` sets it.
+
+### What was built on top
+
+The explainer pass required by rule 11 found seven real defects in the first draft of the
+route, all fixed before merge and all listed in **D-028**. The two that mattered: the canary
+asserted nothing about its response body, so a routing change could have let it answer
+`200` *from the demo* and vouch for a path it never tested; and the two targets were sampled
+one after the other, so a hard-down store was graded against canary evidence up to two
+minutes stale. Both would have resurrected exactly the false reading the canary exists to
+prevent, and both were invisible in all three verified cases because each was a steady
+state. Sampling is now interleaved and the canary requires `Hostname:` in its body.
+
+`chaos/` is now inside `ruff` and `mypy --strict`, which it was not. `tests/test_probe_check.py`
+has 33 tests; the named invariant **a probe that cannot see must never return `FAILED`** was
+break-verified per CONSTRAINTS #5 — precedence disabled, `test_invariant_blind_probe_never_returns_failed`
+failed, restored, green.
+
+
+---
+
+## 2026-11-24 — Five bugs in the rig, four of them in things that had never been re-run
+
+Asked to inspect, fix, test and soak. The three known open items turned out to have two
+more behind them, and both of those were in **the gates themselves**.
+
+### What broke
+
+**1. `make typecheck-docker` had never typechecked `chaos/`.** It failed outright:
+`mypy: error: Cannot read file 'chaos': No such file or directory`. `chaos/` is in
+`pyproject.toml`'s mypy `files`, but it was neither `COPY`d into the dev image nor mounted
+by `docker-compose.yml`, so the gate could not see it. The previous session reported this
+gate green. **It was not green; it was broken, and a broken gate reports nothing.** Fixed
+with `COPY chaos ./chaos` in the **dev stage only** (operational tooling must not ship in
+`runtime`) and a `./chaos:/app/chaos` mount. Now reads 13 files and passes.
+
+Same class of gap one layer out: `ruff format --check` covered only `src tests`, so
+`chaos/` formatting was ungated even after the explainer pass widened `ruff check` and
+`mypy`. Widened; one file needed reformatting.
+
+**2. `chaos/up.ps1` was not idempotent and had never been run twice.** Re-running it
+stopped at the context guard: `kubectl context is 'docker-desktop', expected
+'k3d-sentinel'`. Cause: `k3d kubeconfig merge $cluster --kubeconfig-switch-context`
+without `--kubeconfig-merge-default` writes to k3d's **own**
+`~/.config/k3d/kubeconfig-sentinel.yaml` and switches the context *in that file*, leaving
+the default kubeconfig untouched. `k3d cluster create` merges and switches by itself,
+which is why only a re-run could expose it. Confirmed against `k3d kubeconfig merge
+--help` rather than docs. This is also why the load-generator values bug survived: nobody
+could re-run the installer.
+
+**3. flagd has no CPU limit.** The chart ships `resources.limits.memory: 75Mi` and no cpu
+limit at all. That is the missing half of yesterday's root cause: the `SETTINGS`-frame
+spin could take ~3 cores because nothing stopped it. Now `cpu: 500m`.
+
+**4. flagd-ui ships a hardcoded `SECRET_KEY_BASE` in the public chart**, and is an
+unauthenticated writer to our fault ground truth whose writes the apiserver audit log can
+never see. Removed. See **D-030**.
+
+**5. `opensearch-0` OOMKills were current, not historical** — 5 restarts, most recent
+`2026-11-24T07:32:28Z`. Limit raised `1100Mi` → `2Gi`, heap deliberately unchanged.
+
+### What the flag experiment settled
+
+Both flagd containers are **distroless** — no `/bin/sh`, no `ls`. So `kubectl exec` cannot
+write the flag file, which closed the obvious injector path and forced the question of how
+a fault gets injected at all. Measured, with `adFailure` (evaluates `STATIC`, no targeting
+rules to confuse the reading):
+
+| Step | Result |
+|---|---|
+| ConfigMap patched to `on`, read back to confirm the write landed | flagd still served `off` **75 s later** |
+| `rollout restart deploy/flagd` | new pod's `init-config` log shows `'on'`; OFREP serves `on` |
+| revert to `off` + restart | `off` at both levels |
+
+The ConfigMap edit *never* propagates on its own: flagd reads an emptyDir copy that the
+`init-config` initContainer makes at pod start. So the injector is ConfigMap + restart
+(**D-030**) — declarative and apiserver-auditable, at the price that **the injector's own
+mechanism triggers the flagd pathology on every injection.** That is why the CPU limit is
+a requirement and not a nicety.
+
+Useful by-product: `POST /ofrep/v1/evaluate/flags` returns every flag in one call, which
+is an authoritative ground-truth reader that cannot write. It is now `make flags`.
+
+### Two mistakes of my own, worth recording
+
+**The first flag experiment was wrong twice over** and I nearly believed it. `kubectl
+port-forward` binds to a *pod*, so the restart killed the forward and the post-restart
+read failed with `RemoteDisconnected` — which looks exactly like "flagd is broken". And I
+read the init log from `.items[0]`, which during a rollout is whichever pod sorts first,
+not the new one; it reported `'off'` after I had patched `'on'`. Both artefacts of the
+harness, neither of flagd. Re-run with a fresh forward per read and the running pod
+selected by phase and creation time, the result was unambiguous. **A measurement rig's own
+instruments fail the same way the thing it measures does** — which is the entire argument
+for the oracle's canary, met again from the other side.
+
+**`chaos/flags.py` sorted dicts** with no key. `sorted()` on dicts raises `TypeError`;
+caught before the gates, but ruff and mypy both passed it.
+
+### Verified by running
+
+- `helm template` diffed against a default render **before** touching the cluster: both
+  load-generator objects gone, flagd one container, no `SECRET_KEY_BASE`, `cpu: 500m`,
+  opensearch `2Gi`.
+- Applied to the live cluster via the patched `up.ps1`, then re-read from running objects.
+  `frontend-proxy` stayed healthy with **both** removed upstreams: `/` 200,
+  `/api/products` 200, canary 200, `/feature/` **503**. The risk that envoy would refuse
+  to start without them was unfounded — now tested, not assumed.
+- Cluster recreated to fix the LAN binding. `docker port` went from
+  `0.0.0.0:18080` + `[::]:18080` to a single `127.0.0.1:18080`; `netstat` shows one
+  loopback listener where there were three; the LAN and tailnet addresses now refuse.
+  **The exposure was worse than recorded** — `/feature/` answered 200 on the Tailscale
+  address too, so it was the tailnet and not just the local subnet.
+- `make flags` on the fresh install: 18 flags, **all off** — the quiet baseline.
+- Gates: `ruff check` and `ruff format --check` clean over `src tests chaos`;
+  `mypy --strict` **14 files**; `make check-docker` green end to end — preflight OK on
+  both models, **86 tests pass**.
+
+### The soak, and the one result that changed a conclusion
+
+Promoted the throwaway soak script into `chaos/soak.py` + `make soak`, because evidence
+that lives in a temp directory is not evidence anyone can re-run. It is the quiet-baseline
+gate `docs/PLAN.md` M1 asks for, and it exits non-zero unless **every** tick is
+`SUCCESSFUL`. **Break-verified:** `frontend-proxy` scaled to 0 → `FAIL (0/2 SUCCESSFUL)`,
+exit 1, `/api/products 503`; restored and green again.
+
+35 ticks over 36 minutes on the fresh cluster:
+
+| Watched | Result |
+|---|---|
+| oracle verdict | **SUCCESSFUL 35/35** |
+| `/api/products` | **200 × 35** |
+| LB binding | `127.0.0.1:18080` × 35 |
+| opensearch restarts | 0 → 0 |
+| namespace restarts | 3 → 3 (unchanged) |
+| flagd cpu | 1m on 34 ticks, 4m on one — against its new 500m limit |
+| node cpu | min 265m, median 285m, max 1163m |
+
+All three verdicts were then re-forced on this cluster: healthy `SUCCESSFUL`;
+`frontend-proxy` at 0 gives canary 3/3 + store 0/3 `FAILED` (HTTP 503); a dead port gives
+`INCONCLUSIVE`. The canary still separates the two.
+
+**The conclusion that changed: the opensearch fix is a postponement, not a fix.** RSS went
+1249Mi → 1284Mi, a steady **+64Mi/hour**, with 764Mi of headroom left — about **12 hours**
+to 2Gi, against an old kill cadence of roughly one a day. Two things follow. The raise was
+*necessary* and not precautionary, because RSS is already above the old 1100Mi limit, which
+is precisely why it was being killed. And "no restarts in 36 minutes" is worthless as proof
+of a fix for a daily failure; `soak.py` now prints the trend and the words **NOT FIXED,
+POSTPONED** rather than letting a green run imply more than it shows.
+
+Two bugs in my own soak harness, both caught before the numbers were believed:
+`/api/products` summarised as `200=0` while every row read 200 (stringified keys counted
+against int values), and an MSYS-style `/c/Users/...` path that bash accepts and Python on
+Windows does not, which killed the first run at tick 1.

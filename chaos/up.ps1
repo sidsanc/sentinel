@@ -41,6 +41,16 @@ $ns = "otel-demo"
 $chartVersion = "0.42.6"
 $release = "otel-demo"
 
+# The M1 overrides (load generator off, flagd cpu limit, flagd-ui removed,
+# opensearch limit raised). Installing without these silently reverts to chart
+# defaults, which is the bug this file had: it passed no values at all, so the
+# load generator came up ON although PLAN M1 requires it off. Absent file is
+# fatal on purpose -- a quiet fallback to defaults is what we are fixing.
+$valuesFile = Join-Path $PSScriptRoot "values-m1.yaml"
+if (-not (Test-Path $valuesFile)) {
+    throw "missing $valuesFile. The demo must not be installed with chart defaults; see docs/PLAN.md M1."
+}
+
 $rawList = k3d cluster list --output json 2>$null
 $existing = @()
 if ($rawList) {
@@ -56,8 +66,14 @@ if (-not ($existing | Where-Object { $_.name -eq $cluster })) {
     Invoke-Native { k3d cluster create --config $config } "k3d cluster create failed"
 }
 
+# --kubeconfig-merge-default is load-bearing. Without it k3d writes to its own
+# ~/.config/k3d/kubeconfig-<cluster>.yaml and --kubeconfig-switch-context switches the
+# context *in that file*, leaving the default kubeconfig untouched -- so the guard below
+# saw 'docker-desktop' and refused. `k3d cluster create` merges and switches by itself,
+# which is why this only ever broke on a RE-RUN against an existing cluster, and why it
+# went unnoticed: this script had never been run twice. Found 2026-11-24.
 Invoke-Native {
-    k3d kubeconfig merge $cluster --kubeconfig-switch-context
+    k3d kubeconfig merge $cluster --kubeconfig-merge-default --kubeconfig-switch-context
 } "failed to switch kubectl to k3d-$cluster"
 
 $ctx = (kubectl config current-context).Trim()
@@ -105,14 +121,21 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "installing open-telemetry/opentelemetry-demo $chartVersion into $ns on $ctx"
+Write-Host "values: $valuesFile"
 Invoke-Native {
     helm upgrade --install $release open-telemetry/opentelemetry-demo `
         --namespace $ns `
         --version $chartVersion `
+        --values $valuesFile `
         --wait --timeout 40m
 } "helm install of the OpenTelemetry demo failed"
 
 Write-Host ""
 Write-Host "cluster ready on context $ctx"
-Write-Host "Next: make shop-forward"
-Write-Host "then confirm flagd flags at http://localhost:8080/feature (do not trust docs for names)"
+Write-Host "Next: make probe-route   (the oracle's route; do NOT use make shop-forward to measure)"
+Write-Host "then: make probe-check   and: make flags"
+Write-Host ""
+Write-Host "flagd-ui is intentionally not installed, so /feature returns 503."
+Write-Host "Read flag state with make flags (OFREP, read-only). Flip a flag by editing"
+Write-Host "configmap/flagd-config then: kubectl -n otel-demo rollout restart deploy/flagd"
+Write-Host "-- verified 2026-11-24: the ConfigMap edit alone does NOT propagate."

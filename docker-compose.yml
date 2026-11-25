@@ -61,6 +61,8 @@ services:
       - ./src:/app/src
       - ./migrations:/app/migrations
       - ./tests:/app/tests
+      # Mounted so the typecheck gate sees edits without a rebuild, same as src.
+      - ./chaos:/app/chaos
     command: uvicorn sentinel.api:app --host 0.0.0.0 --port 8000 --reload
     healthcheck:
       # Without this, `up --wait` returns as soon as the container is running, which is

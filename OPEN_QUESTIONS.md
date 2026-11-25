@@ -6,6 +6,179 @@ decision is deferred.
 
 ---
 
+## opensearch grows ~64Mi/hour. The 2Gi limit buys about twelve hours.
+
+**Raised:** 2026-11-24, by the soak that was supposed to confirm the fix.
+
+The chart ships `opensearch.resources.limits.memory: 1100Mi` with a 400m heap, and
+`opensearch-0` had OOMKilled 5 times, most recently the same day. D-029 raised the limit
+to 2Gi. The soak then showed the raise is **a postponement, not a fix**:
+
+| Measurement | Value |
+|---|---|
+| RSS over 35 ticks (36 min) | 1249Mi → 1284Mi |
+| trend, after startup transients | **+1.14 Mi/tick, ~+64 Mi/hour** |
+| headroom left to 2Gi | 764Mi |
+| time to 2Gi at that rate | **~12 hours** |
+| old OOMKill cadence | roughly one per day |
+
+Two conclusions, and the second is the awkward one. The raise was **necessary**: RSS is
+already well above the old 1100Mi limit, which is exactly why the kills were happening. And
+it is **not sufficient**: a scored run of more than a few hours will walk into the same
+wall, and an OOMKill mid-trial is, on the no-op arm, indistinguishable from the injected
+fault doing something.
+
+**Why this is not just housekeeping.** The whole argument for D-029 was that *a ruler may
+not have its own weather*. A limit that defers the storm by twelve hours still leaves the
+rig with weather; it just moves it outside a 36-minute observation window, which is the
+most misleading place for it to be.
+
+**Options, none yet chosen:**
+
+1. **Decide the growth is bounded and 2Gi is genuinely enough.** Requires a multi-hour
+   soak to see whether RSS plateaus. Cheapest if true, and `make soak --ticks` already
+   does it; nobody has run it long enough.
+2. **Cap what it retains** (index retention / ISM policy), so the series flattens by
+   construction rather than by hope.
+3. **Disable opensearch for M1 runs** (`opensearch.enabled: false`). It is log storage;
+   Jaeger keeps its own traces. This turns on whether Sentinel's agent needs logs from it
+   to diagnose — which is an M3 question that has not been answered, so this must not be
+   decided unilaterally here.
+
+**Until one is chosen:** `make soak` prints the trend and says **NOT FIXED, POSTPONED**,
+and `HANDOVER.md` tells anyone measuring to watch `opensearch-0`'s restart count on any
+long run. Do not read "0 restarts" over a short soak as the issue being closed.
+
+---
+
+## The injector perturbs the system it measures. The oracle needs a settle gate.
+
+**Raised:** 2026-11-24, by D-030, which decided the injector's mechanism.
+
+The only available way to inject a fault is to edit `configmap/flagd-config` and restart
+flagd (verified; the ConfigMap edit alone never propagates, and both containers are
+distroless so `kubectl exec` is impossible). A flagd restart is **exactly** the event that
+triggers the HTTP/2 `SETTINGS`-frame pathology in BUILD_LOG 2026-11-23, and every
+flag-evaluating service blips while flagd is down.
+
+So every trial opens with a disturbance that is not the fault under measurement. The flagd
+CPU limit (D-029) bounds the blast radius but does not remove the disturbance.
+
+**What is needed before any scored run:** the oracle must not open its measurement window
+until (a) flagd is `Ready`, **and** (b) an OFREP read confirms the new variant is actually
+being served. `chaos/flags.py` already performs (b) and could become the gate.
+
+**Unresolved:** how long after that to wait, and whether the settle time should be
+measured per fault class or fixed. Measuring it is itself a prerequisite experiment, and it
+must not be guessed — a settle time shorter than reality biases **both** arms toward
+"not recovered" and the no-op arm has nobody to notice.
+
+**A cheaper alternative, untested:** point flagd's `--uri` at the read-only ConfigMap
+mount so kubelet's own sync propagates the change with no restart at all. Whether flagd's
+file watcher survives kubelet's atomic symlink swap is the open question, and it is exactly
+the kind of thing to verify rather than assume.
+
+---
+
+## Evaluated and rejected for now: PentAGI, and which security-audit skill applies
+
+**Raised:** 2026-11-24, by the user.
+
+**PentAGI (`vxcontrol/pentagi`)** — read via the GitHub API, not the docs page. Go, MIT
+plus a separate EULA for Enterprise, ~35k stars, actively pushed. An autonomous
+multi-agent *offensive* system: it runs nmap/metasploit/sqlmap in a Docker sandbox against
+a named target.
+
+**Not useful as a vulnerability scanner for Sentinel, for a reason specific to us:** it
+attacks a running target, and our target would be the measurement cluster. Executing an
+autonomous attack agent against the rig whose entire purpose is a clean quiet baseline
+perturbs the thing being measured. Everything it would plausibly have found here — the
+unauthenticated writable flag UI, the public signing key, the missing resource limit — was
+found this session with ~15 `kubectl`/`helm` reads and no model spend.
+
+**Useful as prior art for M3 and M6, concretely:** its supervision layer is the design
+Sentinel's agent loop will need. Hard tool-call ceilings (100 for general agents, 20 for
+limited ones) that apply regardless of mode; loop detection on identical tool calls
+(threshold 5) and total calls (threshold 10); a "reflector" invoked when the model fails
+to produce a tool call three times running. For a *benchmark* specifically, the ceilings
+matter more than the quality: an agent that loops forever never recovers, so the oracle
+records `Failed` correctly — but the per-trial cost is unbounded without a ceiling.
+
+**One cautionary data point.** They report "2x result quality for 2-3x tokens and time"
+from supervision, on one model, self-reported, with no sample size, no interval and no
+blind baseline. That is the same shape of claim Sentinel exists to make properly — which
+is encouraging for the novelty argument and a reminder of what the three arms and the
+Wilson intervals are *for*.
+
+### The audit skill: `cloudflare/security-audit-skill`, installed and pinned
+
+**My first answer here was wrong** and is corrected rather than quietly dropped. I wrote
+that "there is no Cloudflare security-audit skill". What I had actually checked was the
+skills *installed on this host*; I never looked for one to install, and then stated the
+narrower finding as the broader one. The skill exists:
+[`cloudflare/security-audit-skill`](https://github.com/cloudflare/security-audit-skill),
+MIT, and it is the skill that seeded Cloudflare's own vulnerability-discovery harness.
+
+**Installed** at `~/.claude/skills/security-audit`, pinned to commit
+`c1c8a8c1471069fb0e188eeaff69b8e8db6564a8` (2026-09-14). Fetched file-by-file through the
+GitHub API and byte-size-checked against the repo's own tree listing — **not** via
+`npx skills add`, which was refused because it executes remote code. 20 files, no install
+script and no hooks.
+
+**Why it suits Sentinel better than the alternative.** Six phases — recon, coverage-led
+hunting, candidate validation by a *fresh verifier that tries to disprove the candidate*,
+schema-validated machine-readable output, independent record verification, then reporting.
+Its verdicts are three-valued: `confirmed` needs a complete source trace and a bounded
+observed result, `needs_validation` carries an exact unresolved fact **and no severity**,
+`rejected` records a disproved candidate. That is the same epistemics this repo already
+runs on — our oracle's `SUCCESSFUL`/`FAILED`/`INCONCLUSIVE`, and CLAUDE.md #11's rule that
+the explainer agent must not be the agent that wrote the feature.
+
+Four of its hunting-class files map directly onto surfaces we actually have:
+`CLOUD-AND-DEPLOYMENT.md` (IAM, IaC, container, ingress, runtime configuration — i.e. the
+Helm values and manifests where **every** vulnerability found on 2026-11-24 lived),
+`SUPPLY-CHAIN-AND-RELEASE.md` (the chart is a dependency, which is exactly where those
+came from), `RESOURCE-EXHAUSTION-AND-AVAILABILITY.md` (shared resource and operator-spend
+— the missing flagd CPU limit is textbook), and `AI-AND-LLM.md` (prompt injection,
+agent/tool surfaces, output handling — which nothing else we have covers at all, and which
+becomes load-bearing at M3/M6).
+
+**One verified constraint: its CLI validators do not run on native Windows.**
+`validate-findings.cjs:605-608` requires `fs.constants.O_NOFOLLOW` and `O_NONBLOCK` as a
+symlink/blocking-read protection and throws `SafeInputError` when they are absent. On
+win32 both are `undefined`, so it **fails closed** — correct behaviour, unusable host.
+Measured:
+
+| Suite | native Windows | Linux (`node:24-alpine`) |
+|---|---|---|
+| `validate-findings.test.cjs` | 22 pass, **7 fail**, exit 1 | **34/34**, exit 0 |
+| `validate-coverage-ledger.test.cjs` | 7 skipped, exit 0 | **31/31**, exit 0 |
+
+All 7 Windows failures are CLI-path tests. The guidance — which is the substance — is
+unaffected. Run the validators in a container:
+
+```bash
+docker run --rm -v "$HOME/.claude/skills/security-audit:/skill:ro" -w /skill   node:24-alpine node validate-findings.cjs <findings.json>
+```
+
+(From Git Bash, prefix `MSYS_NO_PATHCONV=1` or the `-w /skill` is rewritten to a host
+path. Same class of host limitation as `mypy`, which is why this repo uses
+`make check-docker`.)
+
+**`cso` (gstack) remains available and is the weaker option here.** Its `doctor` against
+this repo: `static-snapshot` **ready**, but `local-docker-isolation`, `scanner:gitleaks`
+and `qualified-runtimes` all **missing** — native Windows Docker transport unsupported, so
+static-only: no reproduction, no repair candidates, no gitleaks scan. I did the secret
+scan by hand instead: `.env` never tracked, `.gitignore` covers it, **0 live-credential
+patterns across 1.8 MB of full-history patch**, every compose port on loopback.
+
+**Still open:** whether to run the full six-phase audit now or after the injector exists
+(it spawns many isolated agents and costs real tokens); and whether the apiserver audit
+policy — a planned M1 artifact — should be written first, since D-030 removed the one
+mutation path that would have been invisible to it.
+
+---
+
 ## Correction: there is no OTel-Demo-derived RCAEval subset
 
 **What was written:** M1 should "lean" the OTel-Demo-derived RCAEval subset for continuity
@@ -289,8 +462,25 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
 
 ## Open: raised by building M1, 2026-11-23
 
-- **BLOCKING THE PROBE — how does the oracle reach the demo without going through the API
-  server?** `chaos/k3d.yaml` maps no host ports at all, so today the only route is
+- **RESOLVED 2026-11-23 (D-028) — how does the oracle reach the demo without the API
+  server?** Option 1 below was implemented and verified by running: host port 18080 on the
+  k3d loadbalancer plus a Traefik `Ingress`, so the path is serverlb -> traefik ->
+  frontend-proxy. The control plane is out of the path; traefik, the Docker network and
+  the host kernel remain shared, and D-028 says so rather than claiming isolation.
+  **Still open and urgent:** the *running* cluster's LB binds `0.0.0.0:18080`, not
+  loopback, and the demo Ingress `/` prefix includes `/feature/` — the flagd UI. Anyone
+  on the LAN can flip the injector's flags. `chaos/k3d.yaml` is correct for a fresh
+  create; **recreate the cluster before any scored run.** k3d has no `--port-remove`.
+- **Which fault classes are in scope for the primary score, and is the probe path
+  independent of each? (M1, before the first scored run.)** Raised by the explainer pass.
+  The probe shares traefik, the Docker network, the host kernel and the node with the
+  demo. Under a node-level fault the canary fails too, so the verdict is `INCONCLUSIVE`
+  in **both** arms and `attributable` goes to 0 for that class with no reading taken —
+  honest, but not a measurement. If infrastructure classes are meant to be scored, the
+  reserved-node option is still on the table. Answer this before promising a fault pool.
+- **(superseded, kept for the options list) how does the oracle reach the demo without
+  going through the API server?** `chaos/k3d.yaml` mapped no host ports at all, so the
+  only route was
   `make shop-forward` (`kubectl port-forward`), which proxies through the apiserver and is
   therefore *inside* the failure domain D-023 moved the oracle out of. Decide before writing
   the probe; a number measured through the apiserver has to be thrown away. Options, cheapest
@@ -309,12 +499,16 @@ Two of these block a claim rather than a milestone. Recorded so M1 does not clos
   Recommendation: **(1)**, and write down in the M1 ADR that the probe shares the Docker
   network and the host kernel with the cluster, because that is the honest residual
   dependency and the plan should not claim more isolation than it has.
-- **Does the no-op arm need its own liveness check on the probe path?** Falls out of the
-  above. If the probe cannot reach the app, the correct verdict is `Inconclusive`, not
-  `Failed` (D-026) — but on the no-op arm the fault *should* make the app unreachable, so
-  "probe route is broken" and "service is broken" look identical from outside. The probe
-  needs a second target that the injected faults never touch, to tell its own failure from
-  the system's. Decide with the route.
+- **RESOLVED 2026-11-23 (D-028) — does the no-op arm need its own liveness check?** Yes,
+  and it is built: `chaos/probe-canary.yaml` runs a pinned `traefik/whoami` in namespace
+  `sentinel-probe` at `/__sentinel_canary__`, outside `otel-demo` so no flagd flag and no
+  demo rollback reaches it. `decide` checks it **first**, so blindness is strictly
+  dominant over any claim about the store and `FAILED` requires positive evidence that
+  the instrument worked. Verified live: with `frontend-proxy` scaled to 0 the canary still
+  answered 3/3 while the store was 0/3. It asserts `Hostname:` in the body, because a
+  status code cannot tell you *who* answered — an earlier liveness attempt was
+  unknowingly measuring the demo. It does **not** cover node-level faults, and that is
+  the open question above.
 
 ## Recorded: SRE-Marathon, read 2026-11-23 (D-025's M1 prerequisite)
 

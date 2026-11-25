@@ -14,10 +14,18 @@ This first slice is only the cluster.
 ## Commands
 
 ```bash
-make cluster-up      # k3d cluster + pinned demo chart
-make shop-forward    # port-forward the store to :8080 (leave running)
+make cluster-up      # k3d cluster + pinned demo chart, with chaos/values-m1.yaml
+make probe-route     # the oracle's ingress + self-check canary
+make probe-check     # the oracle's route check (three-valued verdict)
+make flags           # read flagd flag state, read-only
+make shop-forward    # port-forward the store to :8080. NOT a measurement path.
 make cluster-down    # delete the k3d cluster
 ```
+
+The install is **not** chart defaults. `chaos/values-m1.yaml` overrides four of them and
+`up.ps1` refuses to install without it (**D-029**). The oracle reaches the demo on
+`127.0.0.1:18080`, around the control plane; `make shop-forward` goes *through* the API
+server and must never be used to measure (**D-023**).
 
 Chart pin: `open-telemetry/opentelemetry-demo` **0.42.6** (app 3.1.0). Confirmed
 with `helm search repo` on 2026-10-27, not from memory.
@@ -28,16 +36,37 @@ k3s image pin: `rancher/k3s:v1.35.5-k3s1`. API bound to `127.0.0.1:6550`.
 
 Namespace: `otel-demo`. Sentinel's own namespace comes later.
 
-## Confirm flags against the running shop
+## Flags: how to read them, and how to flip one
 
-CONSTRAINTS #2: do not copy flag names from the docs page. After `make shop-forward`:
+CONSTRAINTS #2: do not copy flag names from the docs page. Ask the running system.
 
-- Store: http://localhost:8080/
-- Feature flags UI: http://localhost:8080/feature
-- Or: `kubectl -n otel-demo get configmap flagd-config -o yaml`
+**Read:** `make flags`. It asks flagd itself over OFREP
+(`POST /ofrep/v1/evaluate/flags`, every flag in one call) and **cannot write**. Non-`off`
+flags are printed first, because a non-`off` flag *is* a live injected fault.
 
-Names that exist on chart 0.42.6 are recorded in `OPEN_QUESTIONS.md` (eighteen flags,
-read 2026-10-27 from the live configmap and Flagd-ui). Re-read if the pin moves.
+**There is no flags UI.** `flagd-ui` is deliberately not installed, so
+`http://localhost:8080/feature` returns **503** — and the chart's own post-install
+`NOTES.txt` still advertises it, wrongly. It was an unauthenticated writer to our fault
+ground truth whose writes the apiserver audit log could never see, and its
+`SECRET_KEY_BASE` is hardcoded in the public chart. See **D-030**.
+
+**Flip a flag** — two steps, both required:
+
+```bash
+kubectl --context k3d-sentinel -n otel-demo edit configmap flagd-config
+kubectl --context k3d-sentinel -n otel-demo rollout restart deploy/flagd
+make flags    # confirm flagd actually serves the new variant
+```
+
+Verified 2026-11-24: **the ConfigMap edit alone never propagates.** flagd reads
+`file:./etc/flagd/demo.flagd.json` on an *emptyDir* that the `init-config` initContainer
+fills at pod start, so nothing changes until the pod restarts — measured at 75 s and it
+would never have changed. `kubectl exec` is not an alternative: both containers are
+distroless, with no shell.
+
+The eighteen flag names on chart 0.42.6 are recorded in `OPEN_QUESTIONS.md`
+(read 2026-10-27 from the live configmap; re-confirmed 2026-11-24 via OFREP). Re-read if
+the pin moves.
 
 ## Not in this slice
 
