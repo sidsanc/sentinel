@@ -1,0 +1,137 @@
+# The automated gate. GLA-14.
+#
+# Why this exists: every quality gate in this repo ran only when someone typed
+# `make check-docker` locally. On 2026-11-24 `make typecheck-docker` was found to
+# be *broken* rather than passing -- it died with "Cannot read file 'chaos'"
+# because chaos/ was never copied into the dev image -- and a previous session
+# had reported that gate green. With no CI, nothing else would ever have caught
+# it, and the strict typecheck of chaos/ had never run at all.
+#
+# CLAUDE.md already anticipated this: "`make check` is for Linux and CI". This
+# runs the Linux variants directly with uv, not the `-docker` variants, because
+# those exist only to work around Windows Application Control on the dev host.
+#
+# Not covered here, deliberately: the cluster targets (cluster-up, probe-route,
+# probe-check, soak) need a k3d cluster and the OpenTelemetry demo, which is a
+# multi-minute install. Per-PR CI stays fast; see GLA-14 for the nightly question.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Action versions are pinned exactly, like every other dependency in this repo
+  # (chart 0.42.6, k3s v1.35.5-k3s1, traefik/whoami v1.10.4, uv 0.12). A floating
+  # major tag is a supply-chain decision nobody made.
+  UV_VERSION: "0.12"
+
+jobs:
+  gates:
+    name: lint, types, tests
+    runs-on: ubuntu-latest
+
+    services:
+      # The datastore is NEVER mocked (CONSTRAINTS #4, tests/conftest.py). The
+      # suite can start its own Postgres via testcontainers, but a service
+      # container is faster and avoids docker-in-docker. Same image as
+      # docker-compose.yml so CI and local disagree as little as possible.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sentinel
+          POSTGRES_PASSWORD: sentinel
+          POSTGRES_DB: sentinel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sentinel -d sentinel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # tests/safety.py refuses any database not named `test` or ending `_test`,
+      # because the fixtures truncate tables. The suite creates this database on
+      # demand by connecting to /postgres first (tests/safety.py:ensure_database).
+      SENTINEL_TEST_DATABASE_URL: postgresql://sentinel:sentinel@localhost:5432/sentinel_test
+      SENTINEL_TRACES_ENABLED: "false"
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: sync dependencies from the lockfile
+        # --locked, not --frozen: a stale uv.lock must FAIL the build rather than
+        # be silently re-resolved. Two clean checkouts resolving to different
+        # dependency versions would quietly break "runs from a clean checkout",
+        # which is the gate every milestone is held to (see Dockerfile).
+        run: uv sync --locked
+
+      - name: ruff check
+        run: uv run ruff check src tests chaos
+
+      - name: ruff format --check
+        # chaos/ is included on purpose. It was outside the lint, format and type
+        # gates at various points, which is how operational code that the primary
+        # metric depends on went unchecked.
+        run: uv run ruff format --check src tests chaos
+
+      - name: mypy --strict
+        # src and chaos only -- that is pyproject's [tool.mypy] files list.
+        # tests/ is NOT type-checked; do not describe this step as covering it.
+        run: uv run mypy --strict src chaos
+
+      - name: pytest
+        run: uv run pytest -q
+
+  preflight:
+    # Do the configured models actually exist? CLAUDE.md #2: trust the API, never
+    # the docs about it. A provider's docs page once listed a model its API had
+    # already retired (D-006), and D-005 shipped an unverified model change.
+    #
+    # NOT a required check, and deliberately NOT --strict. preflight.py:16 says to
+    # run `make preflight-strict` in CI, but strict counts a SKIP as a failure and
+    # the configured fallback is a *locally running* Ollama, which no hosted runner
+    # has. So that instruction is not executable as written; see GLA-14. Running
+    # non-strict here reports the primary honestly and skips the fallback visibly.
+    name: model preflight (informational)
+    runs-on: ubuntu-latest
+    needs: gates
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      - name: preflight, or say plainly that it could not run
+        # A fork PR gets no secrets. Printing a notice beats a red X that an
+        # outside contributor cannot fix, and beats a green tick that implies a
+        # check ran when it did not.
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          if [ -z "${GROQ_API_KEY:-}" ]; then
+            echo "::notice title=preflight skipped::GROQ_API_KEY is not set for this run (expected on forks). The model-existence check did NOT run."
+            exit 0
+          fi
+          uv run python -m sentinel.preflight
