@@ -28,21 +28,34 @@ Format:
 **Date:** 2026-12-11
 **Verified by:** **VERIFIED BY RUNNING.** `ruff check` and `ruff format --check` clean,
 `mypy --strict src chaos` → *Success: no issues found in 14 source files*, full suite in the
-container → **176 passed** (up from 156).
+container → **181 passed** (up from 156).
 
-Break-verified per CONSTRAINTS #5. Each gating condition was neutralised in turn, the named
-test watched to go red, and `chaos/soak.py` restored and confirmed byte-identical:
+**Corrected before merge, after the rule-11 explainer pass.** It confirmed by running that a
+falling restart counter was reported as having *climbed*, that `_cpu_m` rejected the valid
+Kubernetes quantities SEN-2 will feed it, that the `headroom` kwarg was named for the
+complement of what it held, and that two claims in this entry and the module docstring were
+broader than the diff supported. All fixed in a second commit; the table below is the re-run.
+
+Break-verified per CONSTRAINTS #5. **All eleven** gating conditions were neutralised in turn,
+the named test watched to go red, and `chaos/soak.py` restored and confirmed byte-identical.
+The first version of this table had eight rows and claimed "each" condition; the explainer
+pass counted the conditions and found two uncovered -- the restart-unreadable branch and the
+opensearch-unreadable branch, which are the "an unreadable reading fails" half of this
+entry's own headline. Both are now covered:
 
 | Condition neutralised | Named test that went red | Others red |
 |---|---|---|
+| `if not ticks:` | `test_an_empty_soak_is_not_a_pass` | 0 |
 | `if off_verdict:` | `..._each_signal_fails_the_gate_on_its_own[verdict]` | 3 |
 | `if bad_bind:` | `..._each_signal_fails_the_gate_on_its_own[binding]` | 2 |
 | `if bad_api:` | `..._each_signal_fails_the_gate_on_its_own[api_products]` | 1 |
-| `if counts and max(counts) > min(counts):` | `test_invariant_a_restart_climb_fails_the_gate` | 2 |
+| `if unreadable:` (restarts) | `test_invariant_an_unreadable_restart_count_fails_the_gate` | 3 |
+| `if rose:` | `test_invariant_a_restart_climb_fails_the_gate` | 1 |
+| `if fell:` | `test_invariant_a_falling_restart_count_is_not_reported_as_a_climb` | 0 |
+| `if unreadable_cpu:` | `test_invariant_an_unreadable_gating_signal_fails_the_gate` | 0 |
 | `if at_limit:` | `..._each_signal_fails_the_gate_on_its_own[flagd_cpu]` | 2 |
-| `if hot:` | `..._each_signal_fails_the_gate_on_its_own[opensearch_rss]` | 1 |
-| `if unreadable_cpu:` | `test_invariant_an_unreadable_gating_signal_fails_the_gate` | 1 |
-| `if not ticks:` | `test_an_empty_soak_is_not_a_pass` | 0 |
+| `if unreadable_mem:` | `test_invariant_an_unreadable_opensearch_reading_fails_the_gate` | 2 |
+| `if hot:` | `..._each_signal_fails_the_gate_on_its_own[opensearch_rss]` | 2 |
 
 **A caveat on how that table was produced, because it nearly went the other way.** The first
 run of the break harness reported all eight conditions *unenforced*. The harness was wrong,
@@ -68,10 +81,19 @@ what makes the break-verification above possible at all. While the gate was two 
 **four of the six signals had no failing state to test against** — they could not have been
 break-verified even in principle, because nothing they did could change the outcome.
 
-Restarts gate on a **climb**, not an absolute count. The docstring says "an unprompted restart
+Restarts gate on a **change**, not an absolute count. The docstring says "an unprompted restart
 *mid-trial*", which is a delta: opensearch carried five restarts from before D-029 raised its
 limit, and gating on the absolute count would make the baseline permanently uncertifiable
 without deleting the pod. `test_restarts_that_predate_the_soak_do_not_fail_it` pins that.
+
+It compares **consecutive** readings rather than `min`/`max`. Both detect the same bad series,
+but min/max cannot say which way the count moved, and the first implementation reported a
+counter falling `5 -> 0` as *"climbed 0 -> 5"* -- an inverted fact about the operator's own
+cluster, which sends the reader hunting the wrong event. A fall is still a failure: a restart
+counter only resets when the pod is replaced, and a pod replaced underneath the soak is not a
+quiet baseline either. Both directions are now reported as what they are, and
+`test_invariant_a_falling_restart_count_is_not_reported_as_a_climb` asserts the word
+"climbed" is absent from a fall.
 
 ### Two limits, stated rather than hidden
 
@@ -86,9 +108,22 @@ without deleting the pod. `test_restarts_that_predate_the_soak_do_not_fail_it` p
    `test_the_flagd_cpu_ceiling_is_a_parameter_not_a_hardcoded_constant` pins that it is
    injectable, so SEN-2 can supply the live value without reshaping the gate.
 
+   `_cpu_m` now accepts decimals for the same reason. `0.5` and `1.5` are ordinary Kubernetes
+   CPU quantities, and rejecting them would not have meant "ignored" -- `evaluate_gate` turns
+   an unreadable CPU reading into a gate FAILURE, so the moment SEN-2 fed a live `cpu: 0.5`
+   limit through here, a perfectly readable limit would have failed the gate as unreadable.
+   The opensearch threshold kwarg was also renamed from `headroom` to `max_fraction_of_limit`:
+   it holds the fraction *allowed* (0.9), the complement of the headroom (0.1), and a caller
+   reading `headroom=0.9` as "require 90% headroom" would have passed 0.1 and inverted the
+   gate into one that fails every healthy reading.
+
 `node_cpu` and `flagd_mem` deliberately do **not** gate — they are host context, not rig
 health — and `test_node_cpu_and_flagd_mem_are_reported_but_do_not_gate` pins that exception
-so it stays a choice rather than an oversight.
+so it stays a choice rather than an oversight. One correction there: an earlier draft of the
+module docstring said both are "reported". `flagd_mem` is **not** — `grep` finds it only in
+the dataclass and its two assignments, so it reaches a human solely through `--out` JSON. It
+is *recorded*, not reported, and the docstring now says so. SEN-7 decides whether to print it
+or drop it.
 
 ### What this supersedes
 
@@ -214,7 +249,16 @@ a single tick -- so of the four signals it claimed to be alarming on, two were n
 restart gate implemented as a mid-trial *delta* would have stayed green against one tick
 and never tripped it. Now `750m`, `2040Mi`, and two ticks with a 0 -> 3 restart delta.
 
-Two further gaps found by the explainer pass are ticketed rather than fixed: GLA-21 (the
+Three more gaps found by SEN-1's explainer pass are ticketed rather than fixed: **SEN-10**
+(`namespace_restarts` sums across the namespace before differencing, so an offsetting pair --
+one pod restarting while another is replaced -- cancels and the gate stays green; and its
+`isdigit()` filter silently drops a container that is not yet reporting, which this change
+promoted from a printed number into a gating input), **SEN-11** (break-verification is
+hand-rolled and thrown away every time, so the strongest claim in this repo is a markdown
+table nobody can re-run) and **SEN-12** (the verdict-to-exit-code hop, the only part CI
+actually observes, has no test).
+
+Two further gaps found by the earlier explainer pass are ticketed rather than fixed: GLA-21 (the
 trend's `Mi/tick` divides by surviving readings, not elapsed ticks, so a sparse series can
 read far too steep) and GLA-22 (`lb_binding`, `namespace_restarts`, `opensearch_restarts`
 and `_http_status` have no tests at all -- `lb_binding` most notably, since the gate that

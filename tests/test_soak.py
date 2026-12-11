@@ -387,7 +387,7 @@ def test_invariant_a_restart_climb_fails_the_gate(signal: str, overrides: dict[s
 
     assert verdict.passed is False
     assert verdict.signals() == [signal]
-    assert "climbed 0 -> 2" in verdict.failures[0].detail
+    assert "the count rose 0 -> 2" in verdict.failures[0].detail
 
 
 def test_restarts_that_predate_the_soak_do_not_fail_it() -> None:
@@ -478,7 +478,11 @@ def test_cpu_bare_number_is_cores_not_millicores() -> None:
     assert soak._cpu_m("487m") == 487
     assert soak._cpu_m("2") == 2000
     assert soak._cpu_m("  3m  ") == 3
-    for junk in ("?", "?multi", "", "abc", "-5m", "1.5m"):
+    # "1.5m" is no longer junk: decimals became valid when SEN-1's explainer pass
+    # showed that rejecting them would turn a readable `cpu: 0.5` limit into a
+    # gate failure. Sub-millicore precision rounds, since Kubernetes has none.
+    assert soak._cpu_m("1.5m") == 2
+    for junk in ("?", "?multi", "", "abc", "-5m", "5mm", "m", "1.2.3"):
         assert soak._cpu_m(junk) is None, junk
 
 
@@ -560,3 +564,88 @@ def test_invariant_every_read_names_the_k3d_context(monkeypatch: pytest.MonkeyPa
     namespaced = [argv for argv in seen if "top" not in argv or "pod" in argv]
     for argv in namespaced:
         assert "-n" in argv and soak.NAMESPACE in argv, f"not namespaced: {argv}"
+
+
+# --------------------------------------------------------------------------
+# Found by the SEN-1 explainer pass: the gate reported a FALLING restart
+# counter as having climbed, and _cpu_m rejected valid Kubernetes decimals.
+# --------------------------------------------------------------------------
+
+
+def test_invariant_a_falling_restart_count_is_not_reported_as_a_climb() -> None:
+    """min(counts)/max(counts) detects a bad series but cannot say which way.
+
+    A restart counter only resets when the pod is replaced, so a fall is a real
+    failure -- but the old wording told the operator the count had climbed 0 -> 5
+    when it had in fact fallen 5 -> 0. An inverted fact about the cluster is worse
+    than no detail at all, because it sends the reader looking for the wrong event.
+    """
+    ticks = [
+        _tick(1, namespace_restarts=5),
+        _tick(2, namespace_restarts=5),
+        _tick(3, namespace_restarts=0),
+    ]
+
+    verdict = soak.evaluate_gate(ticks)
+    detail = verdict.failures[0].detail
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["namespace restarts"]
+    assert "FELL 5 -> 0" in detail
+    assert "replaced mid-soak" in detail
+    assert "climbed" not in detail, f"a fall was reported as a climb: {detail!r}"
+
+
+def test_invariant_cpu_accepts_the_decimal_quantities_kubernetes_allows() -> None:
+    """`cpu: 0.5` is an ordinary limit, and SEN-2 will feed the live limit here.
+
+    Rejecting it would not mean "ignored": evaluate_gate turns an unreadable CPU
+    reading into a gate FAILURE, so a perfectly valid 0.5 would have failed the
+    gate as unreadable.
+    """
+    assert soak._cpu_m("0.5") == 500
+    assert soak._cpu_m("1.5") == 1500
+    assert soak._cpu_m("487m") == 487
+    assert soak._cpu_m("2") == 2000
+
+    # And a live limit expressed as a decimal must gate, not fail as unreadable.
+    ticks = [_tick(1, flagd_cpu="0.5")]
+    verdict = soak.evaluate_gate(ticks, flagd_cpu_limit_m=1000)
+    assert verdict.passed is True, "a readable 0.5-core reading was treated as unreadable"
+
+
+def test_invariant_an_unreadable_restart_count_fails_the_gate() -> None:
+    """One of the two gating conditions D-032's first break table did not cover."""
+    ticks = [_tick(1), _tick(2, opensearch_restarts=soak.MISSING)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["opensearch restarts"]
+    assert "unreadable" in verdict.failures[0].detail
+
+
+def test_invariant_an_unreadable_opensearch_reading_fails_the_gate() -> None:
+    """The other one -- and it guards the component this file was written for."""
+    ticks = [_tick(1), _tick(2, opensearch_mem=soak.AMBIGUOUS)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["opensearch RSS"]
+    assert "unreadable" in verdict.failures[0].detail
+
+
+def test_the_opensearch_threshold_is_injectable_like_the_cpu_one() -> None:
+    """SEN-6 tightens this threshold; it must not have to reshape the gate to do it.
+
+    The parameter is named `max_fraction_of_limit`, not `headroom`: it holds the
+    fraction of the limit ALLOWED (0.9), which is the complement of the headroom
+    (0.1). A caller reading it as headroom would pass 0.1 and invert the gate into
+    one that fails every healthy reading.
+    """
+    ticks = [_tick(1, opensearch_mem="1000Mi")]
+
+    assert soak.evaluate_gate(ticks).passed is True
+    assert soak.evaluate_gate(ticks, max_fraction_of_limit=0.4).passed is False
+    assert soak.evaluate_gate(ticks, opensearch_limit_mi=1000).passed is False
