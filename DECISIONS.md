@@ -22,6 +22,82 @@ Format:
 
 ---
 
+## D-032 — All six watched signals gate, and an unreadable one fails
+
+**Decided by:** Claude Opus 5 (Claude Code), closing SEN-1
+**Date:** 2026-12-11
+**Verified by:** **VERIFIED BY RUNNING.** `ruff check` and `ruff format --check` clean,
+`mypy --strict src chaos` → *Success: no issues found in 14 source files*, full suite in the
+container → **176 passed** (up from 156).
+
+Break-verified per CONSTRAINTS #5. Each gating condition was neutralised in turn, the named
+test watched to go red, and `chaos/soak.py` restored and confirmed byte-identical:
+
+| Condition neutralised | Named test that went red | Others red |
+|---|---|---|
+| `if off_verdict:` | `..._each_signal_fails_the_gate_on_its_own[verdict]` | 3 |
+| `if bad_bind:` | `..._each_signal_fails_the_gate_on_its_own[binding]` | 2 |
+| `if bad_api:` | `..._each_signal_fails_the_gate_on_its_own[api_products]` | 1 |
+| `if counts and max(counts) > min(counts):` | `test_invariant_a_restart_climb_fails_the_gate` | 2 |
+| `if at_limit:` | `..._each_signal_fails_the_gate_on_its_own[flagd_cpu]` | 2 |
+| `if hot:` | `..._each_signal_fails_the_gate_on_its_own[opensearch_rss]` | 1 |
+| `if unreadable_cpu:` | `test_invariant_an_unreadable_gating_signal_fails_the_gate` | 1 |
+| `if not ticks:` | `test_an_empty_soak_is_not_a_pass` | 0 |
+
+**A caveat on how that table was produced, because it nearly went the other way.** The first
+run of the break harness reported all eight conditions *unenforced*. The harness was wrong,
+not the gate: it parsed pytest's `FAILED tests/...::name` with `line.split(" ")[0]`, which
+yields the literal string `FAILED`, so every comparison failed. Fixed to take the path token.
+Had the bug gone the other way -- a matcher that matched everything -- it would have produced
+eight confident rows having verified nothing, which is precisely the defect D-031's corrected
+table was about. A break harness needs its own contrast case: the eight "others red" counts
+above are that, since a matcher returning a constant cannot produce 4, 3, 2, 3, 3, 2, 2, 1.
+
+**Status:** active — governs what `make soak` certifies
+
+### The decision
+
+`summarise`'s predicate was `all(t.verdict == "SUCCESSFUL" for t in ticks) and not bad_bind`
+while the module docstring listed **six** watched signals and argued, one by one, why each
+"is here rather than being assumed". Four were collected, printed, and then ignored by the
+verdict. All six now gate, and a reading that cannot be read fails the signal it belongs to.
+
+The judging is split out of the printing: `evaluate_gate(ticks) -> GateVerdict` is pure, and
+`GateVerdict.signals()` names every failing signal rather than only the first. That split is
+what makes the break-verification above possible at all. While the gate was two conditions,
+**four of the six signals had no failing state to test against** — they could not have been
+break-verified even in principle, because nothing they did could change the outcome.
+
+Restarts gate on a **climb**, not an absolute count. The docstring says "an unprompted restart
+*mid-trial*", which is a delta: opensearch carried five restarts from before D-029 raised its
+limit, and gating on the absolute count would make the baseline permanently uncertifiable
+without deleting the pod. `test_restarts_that_predate_the_soak_do_not_fail_it` pins that.
+
+### Two limits, stated rather than hidden
+
+1. **opensearch RSS gates on headroom, not on the slope.** The max reading must stay under
+   90% of the limit. The slope is *not* gated, because `_report_opensearch_trend` divides by
+   surviving readings rather than elapsed ticks, so a sparse series reads far too steep
+   (SEN-6). Gating on a number known to be wrong would be worse than not gating. SEN-6 fixes
+   the arithmetic and then adds the slope here.
+2. **flagd's CPU ceiling is the 500m constant from D-029, not the live limit.** Reading the
+   running object needs a cluster, and this predicate is pure so it stays testable without
+   one. The ceiling is a keyword argument, and
+   `test_the_flagd_cpu_ceiling_is_a_parameter_not_a_hardcoded_constant` pins that it is
+   injectable, so SEN-2 can supply the live value without reshaping the gate.
+
+`node_cpu` and `flagd_mem` deliberately do **not** gate — they are host context, not rig
+health — and `test_node_cpu_and_flagd_mem_are_reported_but_do_not_gate` pins that exception
+so it stays a choice rather than an oversight.
+
+### What this supersedes
+
+The tripwire from D-031, `test_gate_currently_ignores_four_of_its_six_signals_see_gla15`,
+carried an instruction to invert it in the commit that closed this gap. It is inverted here,
+on the same fixture, as
+`test_invariant_the_gate_certifies_all_six_signals_it_claims_to_watch`. The module docstring's
+`NOTE (GLA-15)` paragraph is replaced by a statement of what is enforced.
+
 ## D-031 — An unreadable reading is never a number, and never "quiet"
 
 **Decided by:** Claude Opus 5 (Claude Code), closing GLA-18

@@ -26,9 +26,21 @@ What it watches, and why each one is here rather than being assumed:
 Exit 0 only if every tick returned SUCCESSFUL. Anything else is exit 1: this is
 a gate, not a report.
 
-NOTE (GLA-15): only `verdict` and `binding` currently gate. The other four are
-reported but do not fail the run. That gap is real and tracked separately; this
-docstring describes what is watched, not what is enforced.
+All six gate (SEN-1). Each one can fail the run on its own, and each has a
+test that was break-verified against its own condition. Two deliberate limits:
+
+  * opensearch RSS gates on HEADROOM (max reading under 90% of the limit), not
+    on the slope. The slope's `Mi/tick` divides by surviving readings rather
+    than elapsed ticks, so gating on it would gate on a wrong number. SEN-6
+    fixes that arithmetic and then adds the slope to this gate.
+  * flagd's CPU ceiling is the 500m constant from D-029, not the live limit.
+    Reading it live needs a cluster, and this predicate is pure so it can be
+    tested without one. SEN-2 owns closing that duplication.
+
+A reading that cannot be read FAILS the gate for the signal it belongs to. An
+unreadable signal is not a quiet one; see D-031. `node_cpu` and `flagd_mem` are
+the exceptions, because they are host context rather than rig health -- they are
+reported and do not gate.
 
 ## Readings that cannot be read say so
 
@@ -77,6 +89,19 @@ LOOPBACK_BIND: Final = "127.0.0.1:18080"
 NEW_OPENSEARCH_LIMIT_MI: Final = 2048
 OLD_OPENSEARCH_LIMIT_MI: Final = 1100
 
+# D-029 gave flagd a 500m CPU limit. Hardcoded rather than read from the live
+# pod, because this gate is a pure predicate and must stay testable without a
+# cluster. SEN-2 owns removing the duplication by reading the running object.
+FLAGD_CPU_LIMIT_M: Final = 500
+
+# opensearch must keep HEADROOM under its limit, not merely sit below it: a
+# reading at 99% is a pod about to die, and D-029 raised this limit precisely
+# because it OOMKilled five times against the old one.
+OPENSEARCH_GATE_FRACTION: Final = 0.9
+
+SUCCESSFUL: Final = "SUCCESSFUL"
+API_OK: Final = "200"
+
 MISSING: Final = "?"
 AMBIGUOUS: Final = "?multi"
 
@@ -107,6 +132,7 @@ _DECIMAL_SUFFIX_TO_MI: Final[dict[str, float]] = {
     "T": 1000.0**4 / BYTES_PER_MI,
 }
 _QUANTITY_RE: Final = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([A-Za-z]*)$")
+_CPU_RE: Final = re.compile(r"([0-9]+)(m?)")
 
 
 @dataclass
@@ -332,6 +358,157 @@ def _report_opensearch_trend(ticks: list[Tick]) -> None:
         print(f"    trend flat ({per_tick:+.2f} Mi/tick); {headroom}Mi headroom.")
 
 
+def _cpu_m(value: str) -> int | None:
+    """Millicores from a `kubectl top` CPU reading, or None if unreadable.
+
+    `kubectl top` prints millicores (`487m`) today. A bare number means whole
+    cores, so it is scaled rather than read as millicores -- misreading `2` as
+    2m would turn a pinned CPU into the quietest reading in the soak.
+    """
+    match = _CPU_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    amount = int(match.group(1))
+    return amount if match.group(2) == "m" else amount * 1000
+
+
+@dataclass(frozen=True)
+class GateFailure:
+    """One named signal, and why it failed. The name is what tests assert on."""
+
+    signal: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    """The gate's decision plus every reason for it, not just the first."""
+
+    passed: bool
+    failures: tuple[GateFailure, ...]
+
+    def signals(self) -> list[str]:
+        return sorted({f.signal for f in self.failures})
+
+
+def _restart_counts(raw: list[str]) -> tuple[list[int], list[str]]:
+    """Split restart readings into usable counts and unreadable values.
+
+    A negative number counts as unreadable: `namespace_restarts` signals its own
+    failure with -1 rather than a marker (SEN-7), and -1 restarts is not a fact
+    about the cluster.
+    """
+    good: list[int] = []
+    bad: list[str] = []
+    for value in raw:
+        text = value.strip()
+        if text.isdigit():
+            good.append(int(text))
+        else:
+            bad.append(value)
+    return good, sorted(set(bad))
+
+
+def evaluate_gate(
+    ticks: list[Tick],
+    *,
+    flagd_cpu_limit_m: int = FLAGD_CPU_LIMIT_M,
+    opensearch_limit_mi: int = NEW_OPENSEARCH_LIMIT_MI,
+    headroom: float = OPENSEARCH_GATE_FRACTION,
+) -> GateVerdict:
+    """Judge a soak. Pure: no printing, no cluster, no clock.
+
+    Separated from `summarise` so each signal can be failed on its own in a test.
+    While the gate was `all(verdict) and not bad_bind`, four of the six watched
+    signals could not be break-verified at all, because they did not participate
+    in the verdict -- there was no failing state to produce.
+    """
+    if not ticks:
+        return GateVerdict(
+            False,
+            (GateFailure("ticks", "the soak produced no ticks at all"),),
+        )
+
+    failures: list[GateFailure] = []
+    total = len(ticks)
+
+    # 1. The oracle. One INCONCLUSIVE in a quiet baseline is a flaky instrument,
+    #    and a flaky instrument biases BOTH arms toward "not recovered" (D-028).
+    off_verdict = sorted({t.verdict for t in ticks} - {SUCCESSFUL})
+    if off_verdict:
+        count = sum(1 for t in ticks if t.verdict != SUCCESSFUL)
+        failures.append(
+            GateFailure("verdict", f"{count}/{total} ticks were not {SUCCESSFUL}: {off_verdict}")
+        )
+
+    # 2. The LB must stay on loopback. It silently bound 0.0.0.0 once.
+    bad_bind = sorted({t.binding for t in ticks} - {LOOPBACK_BIND})
+    if bad_bind:
+        failures.append(GateFailure("binding", f"the LB left loopback: {bad_bind}"))
+
+    # 3. /api/products. The docstring's own argument for collecting it is that
+    #    `store` read 12/12 in the same minute this read 0/12, so the root being
+    #    green is not health -- and then it graded only on the root.
+    bad_api = sorted({t.api_status for t in ticks} - {API_OK})
+    if bad_api:
+        count = sum(1 for t in ticks if t.api_status != API_OK)
+        failures.append(
+            GateFailure("/api/products", f"{count}/{total} ticks were not {API_OK}: {bad_api}")
+        )
+
+    # 4. Restarts, as a CLIMB rather than an absolute count. The docstring says
+    #    "an unprompted restart MID-TRIAL", which is a delta: a pod that already
+    #    had five restarts before the soak began is history, not a quiet-baseline
+    #    failure. A count that rises while nothing is injected is.
+    for label, raw in (
+        ("namespace restarts", [str(t.namespace_restarts) for t in ticks]),
+        ("opensearch restarts", [t.opensearch_restarts for t in ticks]),
+    ):
+        counts, unreadable = _restart_counts(raw)
+        if unreadable:
+            failures.append(GateFailure(label, f"unreadable on some ticks: {unreadable}"))
+        if counts and max(counts) > min(counts):
+            failures.append(
+                GateFailure(label, f"climbed {min(counts)} -> {max(counts)} during the soak")
+            )
+
+    # 5. flagd CPU against its limit. Nothing in this file compared them before.
+    readings = [(t.flagd_cpu, _cpu_m(t.flagd_cpu)) for t in ticks]
+    unreadable_cpu = sorted({raw for raw, milli in readings if milli is None})
+    if unreadable_cpu:
+        failures.append(GateFailure("flagd cpu", f"unreadable on some ticks: {unreadable_cpu}"))
+    at_limit = [milli for _, milli in readings if milli is not None and milli >= flagd_cpu_limit_m]
+    if at_limit:
+        failures.append(
+            GateFailure(
+                "flagd cpu",
+                f"{len(at_limit)}/{total} ticks reached its {flagd_cpu_limit_m}m "
+                f"limit (worst {max(at_limit)}m)",
+            )
+        )
+
+    # 6. opensearch RSS headroom. See the module docstring: this gates on the
+    #    ceiling, not the slope, because the slope's denominator is wrong (SEN-6).
+    ceiling = opensearch_limit_mi * headroom
+    memory = [(t.opensearch_mem, _mi(t.opensearch_mem)) for t in ticks]
+    unreadable_mem = sorted({raw for raw, value in memory if value is None})
+    if unreadable_mem:
+        failures.append(
+            GateFailure("opensearch RSS", f"unreadable on some ticks: {unreadable_mem}")
+        )
+    hot = [value for _, value in memory if value is not None and value >= ceiling]
+    if hot:
+        failures.append(
+            GateFailure(
+                "opensearch RSS",
+                f"reached {max(hot)}Mi, at or past {headroom:.0%} of the "
+                f"{opensearch_limit_mi}Mi limit",
+            )
+        )
+
+    return GateVerdict(not failures, tuple(failures))
+
+
 def summarise(ticks: list[Tick]) -> bool:
     print("\n===== SOAK SUMMARY =====")
     print(f"ticks: {len(ticks)}")
@@ -366,14 +543,19 @@ def summarise(ticks: list[Tick]) -> bool:
 
     _report_opensearch_trend(ticks)
 
-    bad_bind = {t.binding for t in ticks} - {LOOPBACK_BIND}
-    if bad_bind:
-        print(f"\n  !! the LB left loopback during the soak: {sorted(bad_bind)}")
+    verdict = evaluate_gate(ticks)
 
-    passed = all(t.verdict == "SUCCESSFUL" for t in ticks) and not bad_bind
-    good = sum(1 for t in ticks if t.verdict == "SUCCESSFUL")
-    print(f"\nQUIET-BASELINE GATE: {'PASS' if passed else 'FAIL'} ({good}/{len(ticks)} SUCCESSFUL)")
-    return passed
+    # Every reason is printed, not just the first. A gate that reports one
+    # failure invites fixing that one and re-running into the next.
+    for failure in verdict.failures:
+        print(f"\n  !! {failure.signal}: {failure.detail}")
+
+    good = sum(1 for t in ticks if t.verdict == SUCCESSFUL)
+    state = "PASS" if verdict.passed else "FAIL"
+    print(f"\nQUIET-BASELINE GATE: {state} ({good}/{len(ticks)} {SUCCESSFUL})")
+    if not verdict.passed:
+        print(f"  failing signals: {', '.join(verdict.signals())}")
+    return verdict.passed
 
 
 def main(argv: list[str] | None = None) -> int:
