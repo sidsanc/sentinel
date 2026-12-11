@@ -22,6 +22,128 @@ Format:
 
 ---
 
+## D-031 — An unreadable reading is never a number, and never "quiet"
+
+**Decided by:** Claude Opus 5 (Claude Code), closing GLA-18
+**Date:** 2026-12-11
+**Verified by:** **VERIFIED BY RUNNING.** `ruff check`, `ruff format --check`,
+`mypy --strict src chaos` (*Success: no issues found in 14 source files*) and the full
+suite in the container: **156 passed**. The pre-change total of 86 is *derived by
+subtraction*, not observed in this session.
+
+**Corrected before merge, after the rule-11 explainer pass**, which read the diff against
+this entry and found two rows of the table below claiming more than the diff supported.
+Both are fixed in place rather than superseded: this entry had never reached `main`, and
+shipping a verification table I could not stand behind -- in the very entry whose subject
+is reassuring output -- would have been the exact failure CONSTRAINTS #5 exists to catch.
+The correction is recorded here, in the commit message, and in the PR body.
+
+Break-verified in two independent rounds, per CONSTRAINTS #5 — each original defect was
+put back and the named test watched to go red, then restored. The last row is marked
+separately because it is **not** a restored defect; see below the table.
+
+| Round | Defect restored | Named test that went red |
+|---|---|---|
+| A | `payload.get("flags", [])` | `test_read_flags_raises_when_the_flags_key_is_absent` |
+| A | the unconditional quiet-baseline message | `test_invariant_zero_flags_is_not_the_quiet_baseline` |
+| A | `return EXIT_OK` always | `test_invariant_zero_flags_does_not_exit_zero` |
+| A | `f"{flag.get('key'):36}"` -> `format(None, '36')` | `test_render_does_not_raise_on_a_keyless_flag` |
+| B | `rows[0]` without a count check | `test_invariant_two_matching_pods_is_ambiguous_not_the_first_one` |
+| B | `re.fullmatch(r"(\d+)Mi", ...)` | `test_mi_used_to_drop_gibibytes_silently` |
+| B | early `return` under the trend threshold | `test_invariant_an_entirely_unreadable_soak_says_so_loudly` |
+| B | *(not a defect -- see below)* `and not bad_bind` removed | `test_invariant_gate_fails_if_the_lb_ever_left_loopback` |
+
+Round A broke only `flags.py` and Round B only `soak.py`; in Round B every `test_flags.py`
+test stayed green, which is what makes each break attributable to its own test rather than
+to collateral damage. Twelve further tests also went red in B and six in A — they catch
+the same defects from other angles, which is wanted, not noise.
+
+Two corrections to that table, both found by the explainer pass:
+
+- **Row A4 originally read `flag["key"]` unguarded, naming
+  `test_flag_key_survives_a_missing_key`.** No such expression existed on `main`; the real
+  defect was the report's format spec, where `flag.get("key")` returns `None` and
+  `format(None, '36')` raises. The row break-verified a *synthesized* defect while the
+  sentence above the table claimed each original one was put back. Re-run with the genuine
+  defect restored: `TypeError: unsupported format string passed to NoneType.__format__` at
+  `chaos/flags.py:179`, and the test that went red was
+  `test_render_does_not_raise_on_a_keyless_flag`. Restored and confirmed byte-identical.
+- **Row B4 is not a restored defect.** `and not bad_bind` was already present on `main`
+  and `summarise`'s predicate is untouched by this change. Break-verifying a new test
+  against pre-existing correct code is worth doing -- it proves the test depends on the
+  code it names -- but listing it as a defect put back inflated the table from six genuine
+  rows to eight.
+
+**Status:** active — governs every reader in `chaos/`
+
+### The decision
+
+Three rules, now enforced by tests rather than by prose:
+
+1. **A reading that cannot be trusted returns a marker, never a plausible number.**
+   `chaos/soak.py` returns `?` (nothing came back) or `?multi` (several rows matched).
+   One exception, not fixed here: `namespace_restarts` is typed `int` and signals failure
+   as `-1`. Negative, so not plausible, but a number and not a marker. GLA-22.
+2. **An unreadable flag state is never reported as the quiet baseline, and never exits 0.**
+   `chaos/flags.py` separates *every flag off* (scoreable) from *zero flags* and *no
+   `flags` key* (both unscoreable).
+3. **Readings that cannot be parsed are counted out loud**, never dropped silently.
+   This applies to the node-cpu line as well as the opensearch trend. Making a reading
+   *unreadable* is only half the job: `?multi` does not match the node-cpu regex, so a
+   filter-only summary would have made that line VANISH where it previously printed a
+   wrong-but-present number -- one silent failure traded for another. The explainer pass
+   caught that; the summary now names the unreadable values and shouts when none parse.
+
+### Why
+
+Each rule replaces a defect whose failure mode was a *reassuring* output, which is the
+only kind that survives review.
+
+`payload.get("flags", [])` turned "flagd told us nothing" into "nothing is set", and the
+report then printed *"Every flag is off; the demo is at its quiet baseline"* — on the one
+tool that establishes whether a fault is injected — and exited 0. A scored run started
+from that reading would be measuring something nobody could name afterwards.
+
+`splitlines()[0]` attributed a reading to whichever pod `kubectl` happened to list first.
+BUILD_LOG 2026-11-24 records the identical bug one file over, where `.items[0]` during a
+rollout read whichever pod sorted first. The same defect was present in `node_cpu`, where
+`k3d --agents 1` would have triggered it; both now share `_single_row`.
+
+Scope of that risk, corrected after the explainer pass: an earlier draft of this entry
+said two flagd pods was "the normal state during the measurement". It is not, for this
+script. `soak.py` IS the quiet baseline, so nothing is injected while it runs and flagd is
+not expected to be mid-rollout. Two matching pods is the normal state during *injection*
+(D-030 restarts flagd to flip a flag) and the injector is unwritten. Here the marker guards
+against an out-of-band restart, a chart bump, a node count above one -- and against the
+future injector, which will read these same helpers. The fix is right; the justification
+was borrowed from a caller that does not exist yet.
+
+`_mi` matched `^\d+Mi$` and nothing else, so a single `1Gi` reading left the trend without
+a word — and `_report_opensearch_trend` printed *nothing at all* when fewer than four
+readings parsed. An entire soak in which the `app.kubernetes.io/name=opensearch` selector
+had stopped matching was therefore indistinguishable from a perfectly flat one, for the
+component that OOMKilled five times.
+
+### What this does not do
+
+It does not widen the gate. `summarise` still certifies only `verdict` and `binding` — two
+of the six signals its docstring names. That gap is GLA-15 and is now pinned by
+`test_gate_currently_ignores_four_of_its_six_signals_see_gla15`, which asserts today's
+behaviour deliberately and carries an instruction to invert it in the commit that closes
+GLA-15. A known gap with a tripwire on it beats a known gap in a docstring.
+
+That tripwire's fixture was also corrected after the explainer pass. It used `flagd_cpu`
+`499m`, which is *under* the 500m limit D-029 sets, left `opensearch_mem` healthy, and had
+a single tick -- so of the four signals it claimed to be alarming on, two were not, and a
+restart gate implemented as a mid-trial *delta* would have stayed green against one tick
+and never tripped it. Now `750m`, `2040Mi`, and two ticks with a 0 -> 3 restart delta.
+
+Two further gaps found by the explainer pass are ticketed rather than fixed: GLA-21 (the
+trend's `Mi/tick` divides by surviving readings, not elapsed ticks, so a sparse series can
+read far too steep) and GLA-22 (`lb_binding`, `namespace_restarts`, `opensearch_restarts`
+and `_http_status` have no tests at all -- `lb_binding` most notably, since the gate that
+consumes it is tested while the reader that produces it is not).
+
 ## D-030 — The injector flips flags through the ConfigMap, and flagd-ui is removed
 **Decided by:** Claude Opus 5 (Claude Code), on the user's instruction to inspect, fix,
 test and re-evaluate

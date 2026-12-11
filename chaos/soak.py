@@ -25,6 +25,31 @@ What it watches, and why each one is here rather than being assumed:
 
 Exit 0 only if every tick returned SUCCESSFUL. Anything else is exit 1: this is
 a gate, not a report.
+
+NOTE (GLA-15): only `verdict` and `binding` currently gate. The other four are
+reported but do not fail the run. That gap is real and tracked separately; this
+docstring describes what is watched, not what is enforced.
+
+## Readings that cannot be read say so
+
+Every reader here returns a marker rather than a plausible-looking number when
+it cannot get a trustworthy one:
+
+  MISSING    "?"       kubectl failed, or returned nothing
+  AMBIGUOUS  "?multi"  more than one pod/node matched, so no single reading
+
+`AMBIGUOUS` exists because `splitlines()[0]` silently read whichever row
+kubectl happened to list first. BUILD_LOG 2026-11-24 records the identical bug
+one file over, where `.items[0]` during a rollout read whichever pod sorted
+first.
+
+Scope of that risk, stated precisely rather than inflated: THIS script is the
+quiet-baseline soak, so nothing is injected while it runs and flagd is not
+expected to be mid-rollout. Two matching flagd pods is the normal state during
+*injection* (D-030 restarts flagd to flip a flag), and the injector is not
+written yet. So here the marker guards against an out-of-band restart, a chart
+bump, or a node count above one -- and against the future injector, which will
+read these same helpers.
 """
 
 from __future__ import annotations
@@ -52,9 +77,36 @@ LOOPBACK_BIND: Final = "127.0.0.1:18080"
 NEW_OPENSEARCH_LIMIT_MI: Final = 2048
 OLD_OPENSEARCH_LIMIT_MI: Final = 1100
 
+MISSING: Final = "?"
+AMBIGUOUS: Final = "?multi"
+
+# Fewer usable memory readings than this and a trend line is noise, not signal.
+MIN_TREND_READINGS: Final = 4
+
 EXIT_OK: Final = 0
 EXIT_GATE_FAILED: Final = 1
 EXIT_USAGE: Final = 3
+
+BYTES_PER_MI: Final = 1048576.0
+
+# A Kubernetes quantity accepts binary suffixes, decimal suffixes, or none at
+# all (meaning bytes). `kubectl top` prints Mi today; that is a formatting
+# choice, not a guarantee, and the old `^\d+Mi$` match dropped anything else
+# out of the trend without a word.
+_BINARY_SUFFIX_TO_MI: Final[dict[str, float]] = {
+    "Ki": 1.0 / 1024.0,
+    "Mi": 1.0,
+    "Gi": 1024.0,
+    "Ti": 1024.0 * 1024.0,
+}
+_DECIMAL_SUFFIX_TO_MI: Final[dict[str, float]] = {
+    "k": 1000.0 / BYTES_PER_MI,
+    "K": 1000.0 / BYTES_PER_MI,
+    "M": 1000.0**2 / BYTES_PER_MI,
+    "G": 1000.0**3 / BYTES_PER_MI,
+    "T": 1000.0**4 / BYTES_PER_MI,
+}
+_QUANTITY_RE: Final = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([A-Za-z]*)$")
 
 
 @dataclass
@@ -94,8 +146,42 @@ def _http_status(url: str) -> str:
 
 
 def _mi(value: str) -> int | None:
-    match = re.fullmatch(r"(\d+)Mi", value)
-    return int(match.group(1)) if match else None
+    """A Kubernetes memory quantity in MiB, or None if it cannot be read.
+
+    Accepts binary suffixes (Ki/Mi/Gi/Ti), decimal ones (k/K/M/G/T) and a bare
+    number, which Kubernetes defines as bytes. Returns None for markers like
+    "?" and for anything unparseable -- but callers must report that count
+    rather than drop it, because silence about opensearch reads as "nothing to
+    report" about the one component that OOMKilled five times.
+    """
+    match = _QUANTITY_RE.match(value.strip())
+    if match is None:
+        return None
+    number, suffix = match.group(1), match.group(2)
+    try:
+        magnitude = float(number)
+    except ValueError:  # pragma: no cover - the regex already constrains this
+        return None
+    if not suffix:
+        return int(magnitude / BYTES_PER_MI)
+    if suffix in _BINARY_SUFFIX_TO_MI:
+        return int(magnitude * _BINARY_SUFFIX_TO_MI[suffix])
+    if suffix in _DECIMAL_SUFFIX_TO_MI:
+        return int(magnitude * _DECIMAL_SUFFIX_TO_MI[suffix])
+    return None
+
+
+def _single_row(output: str) -> list[str] | None:
+    """The fields of the one and only row in `output`, or None.
+
+    None means "no trustworthy single reading": either nothing came back, or
+    several rows did. Returning the first of several is how a rollout gets
+    graded against whichever pod kubectl listed first.
+    """
+    rows = [line for line in output.splitlines() if line.strip()]
+    if len(rows) != 1:
+        return None
+    return rows[0].split()
 
 
 class Cluster:
@@ -116,18 +202,34 @@ class Cluster:
         return _run([self.kubectl, "--context", CONTEXT, "-n", NAMESPACE, *args])
 
     def top_pod(self, selector: str) -> tuple[str, str]:
+        """(cpu, memory) for the single pod matching `selector`.
+
+        AMBIGUOUS when more than one pod matches, which is the normal state of
+        a Deployment mid-rollout. A reading attributed to the wrong pod is
+        worse than no reading, because it looks like data.
+        """
         rc, out = self._kn("top", "pod", "--no-headers", "-l", selector)
         if rc != 0 or not out:
-            return "?", "?"
-        fields = out.splitlines()[0].split()
-        return (fields[1], fields[2]) if len(fields) >= 3 else ("?", "?")
+            return MISSING, MISSING
+        fields = _single_row(out)
+        if fields is None:
+            return AMBIGUOUS, AMBIGUOUS
+        return (fields[1], fields[2]) if len(fields) >= 3 else (MISSING, MISSING)
 
     def node_cpu(self) -> str:
+        """CPU for the single node, or a marker.
+
+        Same defect as top_pod had: k3d can run agents, and `--agents 1` would
+        have made this read one arbitrary node's CPU as though it were the
+        cluster's.
+        """
         rc, out = self._k("top", "node", "--no-headers")
         if rc != 0 or not out:
-            return "?"
-        fields = out.splitlines()[0].split()
-        return fields[1] if len(fields) >= 2 else "?"
+            return MISSING
+        fields = _single_row(out)
+        if fields is None:
+            return AMBIGUOUS
+        return fields[1] if len(fields) >= 2 else MISSING
 
     def namespace_restarts(self) -> int:
         rc, out = self._kn(
@@ -148,11 +250,11 @@ class Cluster:
             "-o",
             "jsonpath={.status.containerStatuses[0].restartCount}",
         )
-        return out if rc == 0 and out else "?"
+        return out if rc == 0 and out else MISSING
 
     def lb_binding(self) -> str:
         rc, out = _run([self.docker, "port", LB_CONTAINER, "80/tcp"])
-        return ",".join(out.split()) if rc == 0 and out else "?"
+        return ",".join(out.split()) if rc == 0 and out else MISSING
 
 
 def one_tick(cluster: Cluster, index: int) -> Tick:
@@ -181,14 +283,40 @@ def _report_opensearch_trend(ticks: list[Tick]) -> None:
     A flat series means the limit raise fixed it; a climbing one means the raise
     only bought time, and calling that "fixed" off a short soak would be exactly
     the overclaim this file exists to prevent.
+
+    Unreadable readings are counted out loud. The previous version returned
+    without printing anything when fewer than four parsed, so an entire soak in
+    which the selector matched nothing looked identical to one in which
+    opensearch was perfectly flat.
     """
-    mem = [value for tick in ticks if (value := _mi(tick.opensearch_mem)) is not None]
-    if len(mem) < 4:
+    readings = [_mi(tick.opensearch_mem) for tick in ticks]
+    mem = [value for value in readings if value is not None]
+    unreadable = len(readings) - len(mem)
+
+    print(f"\n  opensearch RSS: {len(mem)}/{len(ticks)} readings parsed")
+
+    if unreadable:
+        raw = sorted({t.opensearch_mem for t in ticks if _mi(t.opensearch_mem) is None})
+        print(f"    !! {unreadable} reading(s) unreadable, values: {raw}")
+
+    if not mem:
+        print("    !! NO usable opensearch memory reading in the entire soak.")
+        print("       The `app.kubernetes.io/name=opensearch` selector may no longer")
+        print("       match, or the pod was AMBIGUOUS throughout. This says NOTHING")
+        print(f"       about the component that OOMKilled 5x against {OLD_OPENSEARCH_LIMIT_MI}Mi.")
         return
+
+    if len(mem) < MIN_TREND_READINGS:
+        print(
+            f"    only {len(mem)} usable reading(s); fewer than {MIN_TREND_READINGS}, "
+            "so no trend is claimed."
+        )
+        return
+
     tail = mem[len(mem) // 3 :]  # drop startup transients
     per_tick = (tail[-1] - tail[0]) / max(1, len(tail) - 1)
     print(
-        f"\n  opensearch RSS: {mem[0]}Mi -> {mem[-1]}Mi (max {max(mem)}Mi), "
+        f"    {mem[0]}Mi -> {mem[-1]}Mi (max {max(mem)}Mi), "
         f"delta {mem[-1] - mem[0]:+d}Mi over {len(ticks)} ticks"
     )
     if max(mem) > OLD_OPENSEARCH_LIMIT_MI:
@@ -218,12 +346,23 @@ def summarise(ticks: list[Tick]) -> bool:
         counts = Counter(values)
         print(f"  {label:22} " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
+    # Unreadable node readings are announced, not dropped. Before AMBIGUOUS
+    # existed a multi-node cluster printed a wrong-but-present number here; if
+    # this only filtered, the marker would make the whole line VANISH instead,
+    # trading one silent failure for another. D-031 rule 3 applies to every
+    # reader, not only to opensearch.
     node = [int(m.group(1)) for t in ticks if (m := re.fullmatch(r"(\d+)m", t.node_cpu))]
+    unreadable_node = sorted({t.node_cpu for t in ticks if not re.fullmatch(r"(\d+)m", t.node_cpu)})
     if node:
         print(
             f"  {'node cpu':22} min={min(node)}m "
-            f"median={int(statistics.median(node))}m max={max(node)}m"
+            f"median={int(statistics.median(node))}m max={max(node)}m "
+            f"({len(node)}/{len(ticks)} parsed)"
         )
+    if unreadable_node:
+        print(f"  {'node cpu':22} !! unreadable on some ticks: {unreadable_node}")
+    if not node:
+        print(f"  {'node cpu':22} !! NO usable node CPU reading in the entire soak.")
 
     _report_opensearch_trend(ticks)
 

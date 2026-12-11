@@ -44,6 +44,19 @@ CONSTRAINTS #2: do not copy flag names from the docs page. Ask the running syste
 (`POST /ofrep/v1/evaluate/flags`, every flag in one call) and **cannot write**. Non-`off`
 flags are printed first, because a non-`off` flag *is* a live injected fault.
 
+It distinguishes three states that are easy to conflate, and only the first is
+scoreable (**D-031**):
+
+| State | Exit | Meaning |
+|---|---|---|
+| every flag `off` | 0 | the quiet baseline |
+| zero flags | 2 | the ConfigMap did not load; there is no ground truth to read |
+| no `flags` key | 2 | flagd answered something we do not understand |
+
+Chart 0.42.6 defines eighteen flags, so an empty list is not a quiet demo -- it is an
+unreadable one. `make flags` used to print *"Every flag is off; the demo is at its quiet
+baseline"* for all three, and exit 0.
+
 **There is no flags UI.** `flagd-ui` is deliberately not installed, so
 `http://localhost:8080/feature` returns **503** — and the chart's own post-install
 `NOTES.txt` still advertises it, wrongly. It was an unauthenticated writer to our fault

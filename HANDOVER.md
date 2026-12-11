@@ -6,7 +6,33 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-11-24 · by Claude Opus 5 (Claude Code), five rig bugs fixed and soaked; cluster recreated on loopback
+**Last updated:** 2026-12-11 · by Claude Opus 5 (Claude Code), CI gate landed; chaos/ tests landed
+
+## Open right now
+
+**PR #4 is open and awaiting review** (GLA-18): tests for `chaos/soak.py` and `chaos/flags.py`,
+plus the six defects they exposed. Gates green in the container -- `ruff`, `mypy --strict`
+(14 files), **156 passed**. Break-verified in two independent rounds; the rule-11 explainer
+pass then found a real bug I had introduced (argparse exiting 2, which collides with
+`EXIT_UNREACHABLE`) and two overclaims in D-031's verification table, all corrected in a
+second commit on the branch. See D-031.
+
+**CI exists and fires** (GLA-14, merged as PR #3): `.github/workflows/ci.yml` runs `ruff
+check`, `ruff format --check`, `mypy --strict` and `pytest` on every push and PR, both gates
+break-verified. Two things are NOT done and need a human:
+
+- **`GROQ_API_KEY` is not set as a repo secret**, so the preflight job has never actually
+  run. It reports success while printing that the check did not run. `gh secret list` is
+  empty.
+- **`main` has no branch protection.** Verified: `gh api .../branches/main/protection` ->
+  404, and every check on PR #4 reports `isRequired: false`. Linear therefore shows any PR
+  as "ready to merge" regardless of CI. Make `lint, types, tests` required.
+
+Linear: workspace `Glasshouse-project`, team **Glasshouse (GLA)**, project **Sentinel**.
+A separate `SEN` team was discussed but never created -- there is no MCP tool for it, so it
+needs a human in Settings. Next tickets: GLA-15 (widen the soak gate; it MUST invert
+`test_gate_currently_ignores_four_of_its_six_signals_see_gla15`), then GLA-17, GLA-16,
+GLA-19, GLA-20, with GLA-21 and GLA-22 newly filed from the explainer pass.
 
 ## Where we are
 
@@ -184,5 +210,5 @@ Confirm the RCAEval RE2-OB / RE3-OB manifest before writing a loader.
 | `BUILD_LOG.md` (latest entries) | What broke, including k3d on this host |
 | `docs/EXPLAIN-M0.md` | How the current system works |
 | `CONSTRAINTS.md` | What you must not do |
-| `DECISIONS.md` | D-010 to D-022 |
+| `DECISIONS.md` | D-010 to D-031 |
 | `ROLLBACK.md` | How to undo what you are about to do |
