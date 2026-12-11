@@ -39,10 +39,17 @@ it cannot get a trustworthy one:
   AMBIGUOUS  "?multi"  more than one pod/node matched, so no single reading
 
 `AMBIGUOUS` exists because `splitlines()[0]` silently read whichever row
-kubectl happened to list first. During a flagd rollout -- which per D-030 is
-EVERY fault injection -- there are two flagd pods. BUILD_LOG 2026-11-24 records
-the identical bug one file over, where `.items[0]` during a rollout read
-whichever pod sorted first.
+kubectl happened to list first. BUILD_LOG 2026-11-24 records the identical bug
+one file over, where `.items[0]` during a rollout read whichever pod sorted
+first.
+
+Scope of that risk, stated precisely rather than inflated: THIS script is the
+quiet-baseline soak, so nothing is injected while it runs and flagd is not
+expected to be mid-rollout. Two matching flagd pods is the normal state during
+*injection* (D-030 restarts flagd to flip a flag), and the injector is not
+written yet. So here the marker guards against an out-of-band restart, a chart
+bump, or a node count above one -- and against the future injector, which will
+read these same helpers.
 """
 
 from __future__ import annotations
@@ -339,12 +346,23 @@ def summarise(ticks: list[Tick]) -> bool:
         counts = Counter(values)
         print(f"  {label:22} " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
+    # Unreadable node readings are announced, not dropped. Before AMBIGUOUS
+    # existed a multi-node cluster printed a wrong-but-present number here; if
+    # this only filtered, the marker would make the whole line VANISH instead,
+    # trading one silent failure for another. D-031 rule 3 applies to every
+    # reader, not only to opensearch.
     node = [int(m.group(1)) for t in ticks if (m := re.fullmatch(r"(\d+)m", t.node_cpu))]
+    unreadable_node = sorted({t.node_cpu for t in ticks if not re.fullmatch(r"(\d+)m", t.node_cpu)})
     if node:
         print(
             f"  {'node cpu':22} min={min(node)}m "
-            f"median={int(statistics.median(node))}m max={max(node)}m"
+            f"median={int(statistics.median(node))}m max={max(node)}m "
+            f"({len(node)}/{len(ticks)} parsed)"
         )
+    if unreadable_node:
+        print(f"  {'node cpu':22} !! unreadable on some ticks: {unreadable_node}")
+    if not node:
+        print(f"  {'node cpu':22} !! NO usable node CPU reading in the entire soak.")
 
     _report_opensearch_trend(ticks)
 

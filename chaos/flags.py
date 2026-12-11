@@ -47,7 +47,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 CONTEXT: Final = "k3d-sentinel"
 NAMESPACE: Final = "otel-demo"
@@ -57,11 +57,7 @@ OFREP_PATH: Final = "/ofrep/v1/evaluate/flags"
 OFF_VARIANT: Final = "off"
 READY_TIMEOUT_S: Final = 25.0
 
-# Chart 0.42.6's configmap defines eighteen flags, recorded in OPEN_QUESTIONS.md
-# (read from the live configmap 2026-10-27, re-confirmed over OFREP 2026-11-24).
-# The count is deliberately NOT asserted -- a chart bump may change it, and
-# pinning it here would turn a legitimate upgrade into a false alarm. Only
-# "not zero" is relied on.
+# Shown when a flag entry has no readable key. `format(None, '36')` raises.
 NO_KEY_PLACEHOLDER: Final = "<no key>"
 
 EXIT_OK: Final = 0
@@ -71,6 +67,20 @@ EXIT_USAGE: Final = 3
 
 class MalformedOfrepResponseError(Exception):
     """flagd answered, but not with a flag list that can be trusted."""
+
+
+class UsageExitParser(argparse.ArgumentParser):
+    """argparse exits 2 on a bad argument, and here 2 means "flag state unreadable".
+
+    Left alone, `python chaos/flags.py --typo` would exit `EXIT_UNREACHABLE` and
+    read as a broken cluster. `probe_check.py` pins the same distinction with
+    `test_bad_base_url_is_a_usage_error_not_inconclusive` and the comment
+    "Reporting it as 2 would blame the cluster for a typo." Operator error is 3.
+    """
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
 
 
 def _free_port() -> int:
@@ -108,6 +118,16 @@ def read_flags(local_port: int) -> list[dict[str, Any]]:
     raw: Any = payload["flags"]
     if not isinstance(raw, list):
         raise MalformedOfrepResponseError(f"'flags' was {type(raw).__name__}, expected a list")
+    # The elements are checked too, not just the container. `{"flags": ["a"]}`
+    # passes every container check and then dies in flag_key with
+    # AttributeError: 'str' object has no attribute 'get' -- the same class of
+    # bug as the one this function exists to stop, one level down.
+    bad = [type(entry).__name__ for entry in raw if not isinstance(entry, dict)]
+    if bad:
+        raise MalformedOfrepResponseError(
+            f"'flags' held {len(bad)} non-object entr{'y' if len(bad) == 1 else 'ies'} "
+            f"({sorted(set(bad))!r}), expected objects"
+        )
     return list(raw)
 
 
@@ -144,9 +164,9 @@ def render(flags: list[dict[str, Any]]) -> list[str]:
     if not flags:
         lines += [
             "  !! flagd returned ZERO flags. This is NOT the quiet baseline.",
-            "     Chart 0.42.6 defines eighteen flags (OPEN_QUESTIONS.md), so an",
-            "     empty list means the ConfigMap did not load. There is no ground",
-            "     truth to read here, and a run scored against it is uninterpretable.",
+            "     The demo chart defines flags in configmap/flagd-config, so an empty",
+            "     list means that ConfigMap did not load. There is no ground truth to",
+            "     read here, and a run scored against it is uninterpretable.",
         ]
         return lines
 
@@ -178,7 +198,7 @@ def exit_code_for(flags: list[dict[str, Any]]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = UsageExitParser(
         description="Read flagd's flag state over OFREP. Read-only; this never writes."
     )
     # No options yet, but argparse gives --help for free and makes an unknown

@@ -288,18 +288,44 @@ def test_gate_fails_when_the_binding_could_not_be_read() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_gate_currently_ignores_restarts_and_api_status_see_gla15() -> None:
+def test_gate_currently_ignores_four_of_its_six_signals_see_gla15() -> None:
     """Documents the gap rather than leaving it to prose.
 
     The module docstring lists six signals; only `verdict` and `binding` gate.
-    These ticks are alarming on four of the six and still PASS today.
+    These ticks are alarming on the other four and still PASS today:
+
+      /api/products  503 on both ticks
+      flagd cpu      750m, ABOVE the 500m limit D-029 sets (not just near it)
+      opensearch RSS 2040Mi, 8Mi under the 2048Mi limit it OOMKills against
+      restarts       0 -> 3 across the two ticks, so a delta-based gate sees it
+                     too, not only an absolute-threshold one
+
+    Two ticks, deliberately: the docstring describes restarts as "an unprompted
+    restart mid-trial", which is a delta. A single tick has no delta, so a
+    one-tick fixture would leave a correctly-implemented restart gate green and
+    this tripwire would not fire for it.
 
     When GLA-15 widens the predicate this test MUST start failing. That is the
     point: it is a tripwire on a known gap, not an endorsement of it. Invert it
     in the same commit that closes GLA-15.
     """
     alarming = [
-        _tick(1, api_status="503", opensearch_restarts="4", namespace_restarts=9, flagd_cpu="499m")
+        _tick(
+            1,
+            api_status="503",
+            flagd_cpu="750m",
+            opensearch_mem="2040Mi",
+            opensearch_restarts="0",
+            namespace_restarts=0,
+        ),
+        _tick(
+            2,
+            api_status="503",
+            flagd_cpu="750m",
+            opensearch_mem="2040Mi",
+            opensearch_restarts="3",
+            namespace_restarts=3,
+        ),
     ]
 
     assert soak.summarise(alarming) is True, (
@@ -318,3 +344,71 @@ def test_exit_codes_are_stable() -> None:
 @pytest.mark.parametrize("argv", [["--ticks", "0"], ["--interval", "-1"]])
 def test_argument_validation_returns_usage_exit(argv: list[str]) -> None:
     assert soak.main(argv) == soak.EXIT_USAGE
+
+
+# --------------------------------------------------------------------------
+# D-031 rule 3 applies to node cpu too, not only to opensearch
+# --------------------------------------------------------------------------
+
+
+def test_invariant_unreadable_node_cpu_is_announced_not_dropped(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The marker must not make the node-cpu line vanish.
+
+    Before AMBIGUOUS existed, a multi-node cluster printed a wrong-but-present
+    number. A filter-only implementation would make the line disappear instead
+    -- one silent failure traded for another, which is precisely what D-031
+    rule 3 forbids.
+    """
+    ticks = [_tick(1), _tick(2, node_cpu=soak.AMBIGUOUS), _tick(3, node_cpu=soak.MISSING)]
+
+    soak.summarise(ticks)
+    out = capsys.readouterr().out
+
+    assert "unreadable on some ticks" in out, "the unreadable node readings vanished silently"
+    assert soak.AMBIGUOUS in out
+    assert "1/3 parsed" in out
+
+
+def test_an_entirely_unreadable_node_cpu_series_says_so(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ticks = [_tick(i, node_cpu=soak.AMBIGUOUS) for i in range(1, 4)]
+
+    soak.summarise(ticks)
+    out = capsys.readouterr().out
+
+    assert "NO usable node CPU reading" in out
+
+
+# --------------------------------------------------------------------------
+# Every read names its context. There is an incident behind this one.
+# --------------------------------------------------------------------------
+
+
+def test_invariant_every_read_names_the_k3d_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting Docker Desktop silently repoints kubectl's current context.
+
+    That is how the demo once got installed onto the wrong cluster, and it
+    happened again in this very session: bringing Docker Desktop up moved the
+    current context to `docker-desktop`. Relying on the current context is
+    therefore not a theoretical risk. Every argv must carry --context.
+    """
+    seen: list[list[str]] = []
+    monkeypatch.setattr(soak, "_run", lambda argv, timeout=120.0: (seen.append(argv), (0, ""))[1])
+    cluster = soak.Cluster("kubectl", "docker")
+
+    cluster.top_pod("opentelemetry.io/name=flagd")
+    cluster.node_cpu()
+    cluster.namespace_restarts()
+    cluster.opensearch_restarts()
+
+    assert seen, "no kubectl call was made"
+    for argv in seen:
+        assert "--context" in argv, f"a read did not name its context: {argv}"
+        assert argv[argv.index("--context") + 1] == soak.CONTEXT
+    # The namespaced reads must also pin the namespace.
+    namespaced = [argv for argv in seen if "top" not in argv or "pod" in argv]
+    for argv in namespaced:
+        assert "-n" in argv and soak.NAMESPACE in argv, f"not namespaced: {argv}"

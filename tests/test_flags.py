@@ -226,11 +226,42 @@ def test_help_is_not_a_usage_error() -> None:
     assert caught.value.code == 0
 
 
-def test_an_unknown_argument_still_fails() -> None:
+def test_invariant_a_bad_argument_is_usage_not_unreachable() -> None:
+    """argparse exits 2 by default, and 2 here means "flag state unreadable".
+
+    Left alone, a typo would be reported as a broken cluster. `probe_check.py`
+    pins the same distinction with the comment "Reporting it as 2 would blame
+    the cluster for a typo." Asserting only `!= 0` is what let the collision
+    through, so this asserts the exact code.
+    """
     with pytest.raises(SystemExit) as caught:
         flags_mod.main(["--inject-everything"])
 
-    assert caught.value.code != 0
+    assert caught.value.code == flags_mod.EXIT_USAGE, (
+        "a typo was reported with the exit code that means the cluster is unreadable"
+    )
+    assert caught.value.code != flags_mod.EXIT_UNREACHABLE
+
+
+def test_read_flags_raises_when_an_entry_is_not_an_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`{"flags": ["a"]}` passes every container check, then dies in flag_key.
+
+    AttributeError: 'str' object has no attribute 'get' -- the same class of bug
+    as the one read_flags exists to stop, one level down.
+    """
+    _serve(monkeypatch, json.dumps({"flags": [_flag("real"), "not-a-flag", 42]}))
+
+    with pytest.raises(MalformedOfrepResponseError, match="non-object entr"):
+        flags_mod.read_flags(9999)
+
+
+def test_read_flags_accepts_a_list_of_objects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The contrast case, so the element check cannot be over-tightened."""
+    _serve(monkeypatch, json.dumps({"flags": [_flag("a"), {}]}))
+
+    assert len(flags_mod.read_flags(9999)) == 2
 
 
 def test_missing_kubectl_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
