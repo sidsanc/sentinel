@@ -10,8 +10,8 @@ file is stale: fix it before doing anything else.
 
 ## Open right now
 
-**PR #4 is open and awaiting review** (GLA-18): tests for `chaos/soak.py` and `chaos/flags.py`,
-plus the six defects they exposed. Gates green in the container -- `ruff`, `mypy --strict`
+**PR #4 is merged** (GLA-18, merge commit `89cc940`, CI green on `main`): tests for
+`chaos/soak.py` and `chaos/flags.py`, plus the six defects they exposed. `ruff`, `mypy --strict`
 (14 files), **156 passed**. Break-verified in two independent rounds; the rule-11 explainer
 pass then found a real bug I had introduced (argparse exiting 2, which collides with
 `EXIT_UNREACHABLE`) and two overclaims in D-031's verification table, all corrected in a
@@ -28,11 +28,29 @@ break-verified. Two things are NOT done and need a human:
   404, and every check on PR #4 reports `isRequired: false`. Linear therefore shows any PR
   as "ready to merge" regardless of CI. Make `lint, types, tests` required.
 
-Linear: workspace `Glasshouse-project`, team **Glasshouse (GLA)**, project **Sentinel**.
-A separate `SEN` team was discussed but never created -- there is no MCP tool for it, so it
-needs a human in Settings. Next tickets: GLA-15 (widen the soak gate; it MUST invert
-`test_gate_currently_ignores_four_of_its_six_signals_see_gla15`), then GLA-17, GLA-16,
-GLA-19, GLA-20, with GLA-21 and GLA-22 newly filed from the explainer pass.
+Linear: workspace `Glasshouse-project`, project **Sentinel**. Sentinel work now lives in its
+own team, **Sentinel (SEN)**, created 2026-12-11. The seven open tickets were moved and
+renumbered; the two Done ones stayed in Glasshouse because their identifiers are in `main`:
+
+| was | now | |
+|---|---|---|
+| GLA-15 | **SEN-1** | widen the soak gate -- next |
+| GLA-16 | **SEN-2** | the install "contract" is only a comment |
+| GLA-17 | **SEN-3** | soak never checks nothing is injected |
+| GLA-19 | **SEN-4** | stale numbers inside VERIFIED-BY claims |
+| GLA-20 | **SEN-5** | codify the PR format in CLAUDE.md |
+| GLA-21 | **SEN-6** | trend Mi/tick divides by the wrong denominator |
+| GLA-22 | **SEN-7** | four soak readers untested |
+| GLA-14 | *stays GLA* | CI gate -- Done, merged |
+| GLA-18 | *stays GLA* | chaos/ tests -- Done, merged |
+
+Work order: **SEN-1** first (it MUST invert
+`test_gate_currently_ignores_four_of_its_six_signals_see_gla15`, and should rename it off the
+old identifier in the same commit), then SEN-3, SEN-2, SEN-4, SEN-5.
+
+Old identifiers still resolve -- Linear redirects moved issues' URLs and keeps the old IDs
+searchable -- so `[GLA-18]` in commit messages and the GLA references inside D-031 remain
+valid. Those are deliberately NOT retro-edited (CONSTRAINTS #14).
 
 ## Where we are
 
