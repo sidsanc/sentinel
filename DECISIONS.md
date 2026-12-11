@@ -22,6 +22,79 @@ Format:
 
 ---
 
+## D-031 — An unreadable reading is never a number, and never "quiet"
+
+**Decided by:** Claude Opus 5 (Claude Code), closing GLA-18
+**Date:** 2026-12-11
+**Verified by:** **VERIFIED BY RUNNING.** `ruff check`, `ruff format --check`,
+`mypy --strict src chaos` (*Success: no issues found in 14 source files*) and the full
+suite in the container: **151 passed**. Observed directly: the two new files hold **65**
+tests (a targeted run reported 16 failed + 49 passed under a deliberate break). The
+pre-change total of 86 is *derived by subtraction*, not observed in this session.
+
+Break-verified in two independent rounds, per CONSTRAINTS #5 — each original defect was
+put back and the named test watched to go red, then restored:
+
+| Round | Defect restored | Named test that went red |
+|---|---|---|
+| A | `payload.get("flags", [])` | `test_read_flags_raises_when_the_flags_key_is_absent` |
+| A | the unconditional quiet-baseline message | `test_invariant_zero_flags_is_not_the_quiet_baseline` |
+| A | `return EXIT_OK` always | `test_invariant_zero_flags_does_not_exit_zero` |
+| A | `flag["key"]` unguarded | `test_flag_key_survives_a_missing_key` |
+| B | `rows[0]` without a count check | `test_invariant_two_matching_pods_is_ambiguous_not_the_first_one` |
+| B | `re.fullmatch(r"(\d+)Mi", ...)` | `test_mi_used_to_drop_gibibytes_silently` |
+| B | early `return` under the trend threshold | `test_invariant_an_entirely_unreadable_soak_says_so_loudly` |
+| B | gate predicate without `and not bad_bind` | `test_invariant_gate_fails_if_the_lb_ever_left_loopback` |
+
+Round A broke only `flags.py` and Round B only `soak.py`; in Round B every `test_flags.py`
+test stayed green, which is what makes each break attributable to its own test rather than
+to collateral damage. Twelve further tests also went red in B and six in A — they catch
+the same defects from other angles, which is wanted, not noise.
+
+**Status:** active — governs every reader in `chaos/`
+
+### The decision
+
+Three rules, now enforced by tests rather than by prose:
+
+1. **A reading that cannot be trusted returns a marker, never a plausible number.**
+   `chaos/soak.py` returns `?` (nothing came back) or `?multi` (several rows matched).
+2. **An unreadable flag state is never reported as the quiet baseline, and never exits 0.**
+   `chaos/flags.py` separates *every flag off* (scoreable) from *zero flags* and *no
+   `flags` key* (both unscoreable).
+3. **Readings that cannot be parsed are counted out loud**, never dropped silently.
+
+### Why
+
+Each rule replaces a defect whose failure mode was a *reassuring* output, which is the
+only kind that survives review.
+
+`payload.get("flags", [])` turned "flagd told us nothing" into "nothing is set", and the
+report then printed *"Every flag is off; the demo is at its quiet baseline"* — on the one
+tool that establishes whether a fault is injected — and exited 0. A scored run started
+from that reading would be measuring something nobody could name afterwards.
+
+`splitlines()[0]` attributed a reading to whichever pod `kubectl` happened to list first.
+Per D-030 every fault injection restarts flagd, so **every injection** has two flagd pods;
+this was not an edge case but the normal state during the measurement. BUILD_LOG
+2026-11-24 records the identical bug one file over, where `.items[0]` during a rollout read
+whichever pod sorted first. The same defect was present in `node_cpu`, where `k3d --agents 1`
+would have triggered it; both now share `_single_row`.
+
+`_mi` matched `^\d+Mi$` and nothing else, so a single `1Gi` reading left the trend without
+a word — and `_report_opensearch_trend` printed *nothing at all* when fewer than four
+readings parsed. An entire soak in which the `app.kubernetes.io/name=opensearch` selector
+had stopped matching was therefore indistinguishable from a perfectly flat one, for the
+component that OOMKilled five times.
+
+### What this does not do
+
+It does not widen the gate. `summarise` still certifies only `verdict` and `binding` — two
+of the six signals its docstring names. That gap is GLA-15 and is now pinned by
+`test_gate_currently_ignores_restarts_and_api_status_see_gla15`, which asserts today's
+behaviour deliberately and carries an instruction to invert it in the commit that closes
+GLA-15. A known gap with a tripwire on it beats a known gap in a docstring.
+
 ## D-030 — The injector flips flags through the ConfigMap, and flagd-ui is removed
 **Decided by:** Claude Opus 5 (Claude Code), on the user's instruction to inspect, fix,
 test and re-evaluate
