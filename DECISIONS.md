@@ -22,6 +22,141 @@ Format:
 
 ---
 
+## D-033 — CI builds the image it was created to defend, and never cancels a `main` run
+
+**Decided by:** Claude Opus 5 (Claude Code), closing SEN-14
+**Date:** 2026-12-12
+**Verified by:** **VERIFIED BY RUNNING.** CI run `48954457962` on PR #6: all three jobs
+green — and read from the log, not from the tick. `Success: no issues found in 14 source
+files` from *inside* the image, `runtime image carries neither tests/ nor chaos/`, `156
+passed`, `postgres:16.16-alpine` pulled, `OK primary groq/openai/gpt-oss-120b`.
+Locally beforehand: `actionlint` v1.7.12 against the rewritten workflow → **zero findings**
+(it parses the file, so that is the YAML check too), and the dev image built with
+`mypy --strict` passing inside it. Three of the new gates were then **break-verified**
+(table below); the other three changes have nothing to break.
+**Status:** active
+
+An external audit of `.github/workflows/ci.yml` produced twelve items. Four were real,
+mechanical and are fixed here. The rest are recorded below, because *what an audit got
+wrong* is worth as much as what it got right when the next one arrives.
+
+### What was wrong, and is now fixed
+
+**1. A `main` run could be cancelled before it verified anything.** `cancel-in-progress:
+true` with `group: ci-${{ github.ref }}` kills a superseded run. On a PR branch that is
+free; on `main` it means two commits landing close together leave the first one verified by
+nothing. Not theoretical — CLAUDE.md rule 8 permits doc-only nits straight to `main`, which
+is exactly when commits cluster. Now `${{ github.ref != 'refs/heads/main' }}`.
+
+**2. CI never built the Docker image.** This is the one that matters. The incident that
+*created* this workflow (2026-11-24, `ci.yml:3-8`) was `chaos/` missing from the dev image:
+`make typecheck-docker` died with "Cannot read file 'chaos'" and a session reported that
+gate green. CI was the response — and CI then never built the image, so the exact failure
+class it exists to catch stayed invisible to it. The only thing protecting `Dockerfile:51`
+was the comment above it.
+
+It compounds, because `make check-docker` is the **only working local gate** on the dev
+host (Windows Application Control blocks `tiktoken` and the `mypy` binary natively). A
+Dockerfile regression therefore breaks the developer's only gate and no other check in the
+repo notices.
+
+The new `image` job builds the dev target, runs `mypy --strict src chaos` inside it, builds
+the runtime target, and asserts the runtime image carries neither `tests/` nor `chaos/` —
+which `Dockerfile:50` claims ("DEV STAGE ONLY: operational tooling must not ship in
+runtime") and nothing enforced. It deliberately does **not** use `docker compose build`:
+compose mounts `./src`, `./tests` and `./chaos` over the image, which would hide precisely
+the missing-`COPY` bug the job is here to catch.
+
+**3. `postgres:16-alpine` floated, in two files.** Pinned to `16.16-alpine` in
+`ci.yml` *and* `docker-compose.yml`. Both, because `ci.yml:47` keeps the two on one image on
+purpose, so pinning one alone would reintroduce the drift that comment exists to prevent.
+
+**4. `actions/checkout` left a credential on disk.** Default `persist-credentials: true`
+writes a token into `.git/config` for the rest of the job while third-party code runs.
+`permissions: contents: read` already capped the damage; nothing needed the token after
+checkout. Now `false` on every checkout.
+
+Plus `actionlint`, pinned, as a step in `gates` rather than a job of its own — so it
+inherits whatever branch protection eventually requires, instead of adding one more check
+nobody must pass. It was run against the workflow *before* being added and found nothing,
+which is the only reason it can be a red-capable gate on day one rather than an advisory
+one.
+
+### Break-verification
+
+A gate that has only ever been green is not known to be a gate. CONSTRAINTS rule 5.
+
+| Gate | Break applied | Result |
+|---|---|---|
+| `mypy --strict` inside the dev image | commented out `COPY chaos ./chaos` and rebuilt | **RED** — `mypy: error: Cannot read file 'chaos': No such file or directory`, exit 2. The 2026-11-24 failure, reproduced verbatim. |
+| runtime image carries no `tests/`, no `chaos/` | ran the check against `sentinel-dev:ci`, which does carry both | **RED** — `::error ... /app/tests ships in the runtime image`, exit 1 |
+| `actionlint` | `runs-on: ubuntu-lates` | **RED** — `label "ubuntu-lates" is unknown`, exit 1 |
+
+`Dockerfile` and `ci.yml` were restored and confirmed byte-identical by SHA-256 after each.
+
+The remaining three changes cannot be break-verified and are not claimed to be:
+`cancel-in-progress` is a condition whose effect only appears when two commits race on
+`main`; a pinned image tag and `persist-credentials: false` have no condition to invert.
+
+Two of the three break tests failed on the first attempt because of bugs in **my harness**,
+not the gates: Git Bash rewrote `/app/tests` into a Windows path so the check silently never
+fired, and `$?` after a pipe read `head`'s exit status instead of the tool's. Both would have
+produced a confident false "verified". Recorded because it is the third time in this repo
+that the measuring instrument was the broken part — see SEN-11.
+
+### What the audit got wrong
+
+It claimed the non-strict preflight "exits 0 when the primary cloud model fails, printing
+FAIL into unread logs while showing a green checkmark". **That is false** — `_main` sets
+`worst = 1` on a FAIL regardless of `strict`, and a denied model turns the job red.
+Verified by running it, both ways, in SEN-13.
+
+It is worth recording *why* it was wrong, because an earlier version of SEN-13 made the
+identical claim: both were inferred from reading `preflight.py` and `ci.yml` instead of
+executing them. Two independent readers, the same plausible wrong answer, one command to
+settle it. That is D-005 and D-006 restated, and it is the argument for CONSTRAINTS rule 1
+in its strongest form. The audit's *prescription* (require the primary) is right anyway,
+for a reason it did not identify: a **rotated** key, not a dead model, is what silently
+turns the check green — SEN-13.
+
+Two more items were already done: it proposed stub-based fallback-routing tests, which are
+`tests/test_invariant_fallback_is_visible.py`, and it proposed SAST, which is already on
+(`ruff`'s `select` includes `S`, flake8-bandit, with `S101` ignored in `tests/`).
+
+### What was declined, deliberately
+
+- **SHA-pinning the actions.** `actions/checkout@v7.0.1` is an exact version tag, not a
+  floating major, and `ci.yml:33-35` already weighed this and rejected `@v7`. A digest is
+  strictly stronger, since a publisher can move a tag. Not an oversight; not free either.
+- **Typing `tests/`.** Real decision, not a cleanup. SEN-4 owns the claim.
+- **The duplicate `uv sync`.** ~20s with `enable-cache: true`.
+
+### What was split out rather than done here
+
+`pip-audit` was in scope until it was run. The locked dependency set — `--no-dev`, so
+everything that **ships** — has **65 known vulnerabilities across 7 packages**, including a
+`certifi` bundle that trusts a root whose intermediates have compromised private keys, and
+a LiteLLM privilege-escalation advisory. Adding the scanner here would mean either a red
+build on arrival or an ignore list of 65 CVE ids, and a scanner told to ignore everything it
+found is worse than no scanner because it looks like coverage. SEN-15 upgrades the
+dependencies and adds `pip-audit` as a failing gate in the same PR, so its first run is
+against a clean baseline.
+
+### What still is not true
+
+**None of this is binding.** `main` has no branch protection (`gh api
+.../branches/main/protection` → 404, *"Branch not protected"*) and every check reports
+`isRequired: false`. A more thorough `image` job that cannot block a merge is still only a
+signal a human has to notice. That is the highest-value item in the whole audit, it is
+human-only, and it is tracked in SEN-13 §2.
+
+Also filed, not fixed: SEN-16 (no job anywhere runs the cluster gates, and `ci.yml`'s
+pointer to the nightly question named a ticket that is now closed), SEN-17 (`pytest` runs
+with `SENTINEL_TRACES_ENABLED=false`, so the OTLP path that the fallback is supposed to be
+visible on is never exercised in CI — which the audit missed entirely).
+
+---
+
 ## D-031 — An unreadable reading is never a number, and never "quiet"
 
 **Decided by:** Claude Opus 5 (Claude Code), closing GLA-18

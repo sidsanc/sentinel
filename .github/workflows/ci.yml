@@ -13,7 +13,8 @@
 #
 # Not covered here, deliberately: the cluster targets (cluster-up, probe-route,
 # probe-check, soak) need a k3d cluster and the OpenTelemetry demo, which is a
-# multi-minute install. Per-PR CI stays fast; see GLA-14 for the nightly question.
+# multi-minute install. Per-PR CI stays fast; SEN-16 holds the nightly question
+# (GLA-14, which this line used to point at, became SEN-8 and is closed).
 
 name: ci
 
@@ -24,7 +25,12 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never on main. Cancelling a superseded PR run wastes nothing, but two
+  # commits landing on main close together would cancel the first run and
+  # leave that commit verified by nothing at all. Reachable, not theoretical:
+  # CLAUDE.md rule 8 lets doc-only nits go straight to main, which is exactly
+  # when commits cluster. SEN-14.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -44,9 +50,12 @@ jobs:
       # The datastore is NEVER mocked (CONSTRAINTS #4, tests/conftest.py). The
       # suite can start its own Postgres via testcontainers, but a service
       # container is faster and avoids docker-in-docker. Same image as
-      # docker-compose.yml so CI and local disagree as little as possible.
+      # docker-compose.yml so CI and local disagree as little as possible --
+      # which is why the tag is pinned in BOTH files or neither. `16-alpine`
+      # floats: it moved to 16.16 at some point and would move again, and
+      # pinning one file alone reintroduces the drift this comment warns about.
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16.16-alpine
         env:
           POSTGRES_USER: sentinel
           POSTGRES_PASSWORD: sentinel
@@ -68,6 +77,21 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # Default true leaves a credential in .git/config for the rest of the
+          # job, while third-party code (uv, the suite, their transitive
+          # dependencies) runs. `permissions: contents: read` above caps the
+          # blast radius; nothing here needs the token after checkout anyway.
+          persist-credentials: false
+
+      - name: actionlint
+        # This file is the gate. Nothing checked the gate itself: a typo in an
+        # `if:`, a job that silently never runs, a deprecated runner. Pinned,
+        # like every other dependency here. Run before uv so it fails fast.
+        #
+        # Verified against this workflow before being added -- zero findings --
+        # so it is a red-capable gate from its first run, not an advisory one.
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
 
       - name: install uv
         uses: astral-sh/setup-uv@v10.3.3
@@ -99,6 +123,55 @@ jobs:
       - name: pytest
         run: uv run pytest -q
 
+  image:
+    # Does the dev image still build, and does its gate still pass INSIDE it?
+    #
+    # This job exists because of the incident in the header comment above. chaos/
+    # was missing from the dev image, `make typecheck-docker` died with "Cannot
+    # read file 'chaos'", and a session reported that gate green. CI was added in
+    # response -- and then CI never built the image, so the very regression that
+    # motivated CI stayed invisible to it. The only thing protecting
+    # Dockerfile:51 was the comment above it.
+    #
+    # Not a duplicate of `gates`. That job runs the host-native variants with uv.
+    # This runs what the DEV HOST runs, where Windows Application Control blocks
+    # tiktoken and the mypy binary natively and `make check-docker` is the only
+    # working local gate. A Dockerfile regression breaks that gate and no other.
+    name: image builds, and the gate runs inside it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: build the dev image
+        # Deliberately NOT `docker compose build`. Compose mounts ./src, ./tests
+        # and ./chaos over the image (docker-compose.yml:59-65), which would hide
+        # exactly the missing-COPY bug this job is here to catch.
+        run: docker build --target dev --tag sentinel-dev:ci .
+
+      - name: mypy --strict, inside the image
+        # The same command as `make typecheck-docker`, minus compose.
+        run: docker run --rm sentinel-dev:ci mypy --strict src chaos
+
+      - name: build the runtime image
+        # The LAST stage, so a plain `docker build .` produces this one, which is
+        # the safe default by design (Dockerfile:5-7).
+        run: docker build --target runtime --tag sentinel-runtime:ci .
+
+      - name: the runtime image ships no tests and no operational tooling
+        # Dockerfile:50 says "DEV STAGE ONLY: operational tooling must not ship in
+        # runtime". Nothing enforced that claim until this step; a COPY added to
+        # the wrong stage would have satisfied every other gate in this file.
+        run: |
+          for path in tests chaos; do
+            if docker run --rm --entrypoint test sentinel-runtime:ci -e "/app/$path"; then
+              echo "::error title=runtime image is not clean::/app/$path ships in the runtime image. Move that COPY into the dev stage."
+              exit 1
+            fi
+          done
+          echo "runtime image carries neither tests/ nor chaos/"
+
   preflight:
     # Do the configured models actually exist? CLAUDE.md #2: trust the API, never
     # the docs about it. A provider's docs page once listed a model its API had
@@ -114,6 +187,8 @@ jobs:
     needs: gates
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: install uv
         uses: astral-sh/setup-uv@v10.3.3
