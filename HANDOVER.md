@@ -41,11 +41,25 @@ OK    primary   groq/openai/gpt-oss-120b  (listed by the provider)
 SKIP  fallback  ollama/llama3.2  (Ollama is not reachable -- cannot verify (is it running?))
 ```
 
-So the primary is now checked against Groq's live API on every run. **CI still cannot fail on
-a dead primary**, though: the job is deliberately non-`--strict` (a SKIP would make it
-permanently red, since the fallback is a local Ollama no hosted runner has) *and*
-`isRequired: false`. A retired primary would print `FAIL` into a log nobody must read. That is
-**SEN-13**, which also records two stale claims nearby: `Makefile:120` says
+So the primary is now checked against Groq's live API on every run. A dead primary **does**
+fail that job -- verified by running it, exit 1, non-strict:
+
+```
+$ SENTINEL_PRIMARY_MODEL=groq/openai/model-that-does-not-exist python -m sentinel.preflight
+  FAIL  primary   groq/openai/model-that-does-not-exist  (NOT listed by the provider)
+  exit=1
+```
+
+The hole is narrower and worse: every *could not ask* collapses into a pass. An unset key, an
+expired key, a 401, a 429, a Groq outage or a schema change all return `None` from
+`_hosted_has` -- `except Exception` at `preflight.py:77` -- which prints SKIP and exits 0.
+Verified: `GROQ_API_KEY= python -m sentinel.preflight` -> `SKIP primary`, exit 0. So the day
+the key rotates, CI goes green having verified nothing and says nothing about it.
+`preflight.py:18-22` names that exact scenario and says `--strict` is the defence; CI is
+deliberately non-strict, because strict treats the unreachable Ollama fallback as a failure
+too. The flag is too coarse, not wrong. And since nothing is a required check, even a red
+preflight does not block a merge. That is **SEN-13**, which also records two stale claims
+nearby: `Makefile:120` says
 `check-docker-strict` is "What CI runs" (it is not -- nothing invokes it), and
 `preflight.py:16` tells CI to run strict, which `ci.yml` explains at length why it does not.
 
