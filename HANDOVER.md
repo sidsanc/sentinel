@@ -30,13 +30,29 @@ that point. See D-031.
 
 **CI exists and fires** (GLA-14, merged as PR #3): `.github/workflows/ci.yml` runs `ruff
 check`, `ruff format --check`, `mypy --strict` and `pytest` on every push and PR, both gates
-break-verified. Two things are NOT done and need a human:
+break-verified.
 
-- **`GROQ_API_KEY` is not set as a repo secret**, so the preflight job has never actually
-  run. It reports success while printing that the check did not run. `gh secret list` is
-  empty. Fix: `gh secret set GROQ_API_KEY --repo sidsanc/sentinel`.
+**`GROQ_API_KEY` is now set** (2026-12-12), and the preflight job ran for the first time.
+Verified by reading the job log rather than its status, because this job is built to go green
+either way:
+
+```
+OK    primary   groq/openai/gpt-oss-120b  (listed by the provider)
+SKIP  fallback  ollama/llama3.2  (Ollama is not reachable -- cannot verify (is it running?))
+```
+
+So the primary is now checked against Groq's live API on every run. **CI still cannot fail on
+a dead primary**, though: the job is deliberately non-`--strict` (a SKIP would make it
+permanently red, since the fallback is a local Ollama no hosted runner has) *and*
+`isRequired: false`. A retired primary would print `FAIL` into a log nobody must read. That is
+**SEN-13**, which also records two stale claims nearby: `Makefile:120` says
+`check-docker-strict` is "What CI runs" (it is not -- nothing invokes it), and
+`preflight.py:16` tells CI to run strict, which `ci.yml` explains at length why it does not.
+
+One thing is still NOT done and needs a human:
+
 - **`main` has no branch protection.** Verified: `gh api .../branches/main/protection` ->
-  404, and every check on PR #4 reports `isRequired: false`. Linear therefore shows any PR
+  404, and every check on PR #5 reports `isRequired: false`. Linear therefore shows any PR
   as "ready to merge" regardless of CI. Make `lint, types, tests` required.
 
 Linear: workspace `Glasshouse-project`, project **Sentinel**. Sentinel work now lives in its
@@ -58,7 +74,8 @@ renumbered:
 Filed from SEN-1's explainer pass: **SEN-10** (`namespace_restarts` sums before differencing,
 so offsetting restarts cancel), **SEN-11** (break-verification is hand-rolled and thrown away
 each time -- make it `make break-verify`) and **SEN-12** (the verdict-to-exit-code hop, the
-only part CI observes, is untested).
+only part CI observes, is untested). Filed from the secret being set: **SEN-13** (CI still
+cannot fail on a dead primary model).
 
 **Watch out for this.** Closing the eight misfiled issues in the wrong repo
 (`sidsanc/glasshouse`) with `gh issue close --reason "not planned"` propagated through
