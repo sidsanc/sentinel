@@ -288,26 +288,13 @@ def test_gate_fails_when_the_binding_could_not_be_read() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_gate_currently_ignores_four_of_its_six_signals_see_gla15() -> None:
-    """Documents the gap rather than leaving it to prose.
+def test_invariant_the_gate_certifies_all_six_signals_it_claims_to_watch() -> None:
+    """SEN-1. This test is the inversion of the GLA-18 tripwire that preceded it.
 
-    The module docstring lists six signals; only `verdict` and `binding` gate.
-    These ticks are alarming on the other four and still PASS today:
-
-      /api/products  503 on both ticks
-      flagd cpu      750m, ABOVE the 500m limit D-029 sets (not just near it)
-      opensearch RSS 2040Mi, 8Mi under the 2048Mi limit it OOMKills against
-      restarts       0 -> 3 across the two ticks, so a delta-based gate sees it
-                     too, not only an absolute-threshold one
-
-    Two ticks, deliberately: the docstring describes restarts as "an unprompted
-    restart mid-trial", which is a delta. A single tick has no delta, so a
-    one-tick fixture would leave a correctly-implemented restart gate green and
-    this tripwire would not fire for it.
-
-    When GLA-15 widens the predicate this test MUST start failing. That is the
-    point: it is a tripwire on a known gap, not an endorsement of it. Invert it
-    in the same commit that closes GLA-15.
+    That test asserted the gap deliberately: two ticks alarming on four of the six
+    watched signals still PASSED, because only `verdict` and `binding` gated. Its
+    docstring said it MUST be inverted in the commit that closes the gap. This is
+    that commit, and this is that inversion -- same fixture, opposite assertion.
     """
     alarming = [
         _tick(
@@ -328,10 +315,175 @@ def test_gate_currently_ignores_four_of_its_six_signals_see_gla15() -> None:
         ),
     ]
 
-    assert soak.summarise(alarming) is True, (
-        "the gate got stricter -- if this is GLA-15, invert this test; "
-        "if it is not, the gate changed by accident"
-    )
+    verdict = soak.evaluate_gate(alarming)
+
+    assert verdict.passed is False
+    assert soak.summarise(alarming) is False
+    # Not merely "it failed" -- it must fail for each of the four reasons, or a
+    # single over-broad condition could masquerade as four working ones.
+    assert verdict.signals() == [
+        "/api/products",
+        "flagd cpu",
+        "namespace restarts",
+        "opensearch RSS",
+        "opensearch restarts",
+    ]
+
+
+# --------------------------------------------------------------------------
+# SEN-1: each of the six signals must be able to fail the gate ON ITS OWN.
+# One test per signal, each changing exactly one field from a passing tick.
+# --------------------------------------------------------------------------
+
+
+def test_a_clean_soak_passes_and_names_no_failing_signal() -> None:
+    """The contrast case. Without it, a gate that always fails looks perfect."""
+    verdict = soak.evaluate_gate([_tick(i) for i in range(1, 6)])
+
+    assert verdict.passed is True
+    assert verdict.failures == ()
+
+
+@pytest.mark.parametrize(
+    ("signal", "overrides"),
+    [
+        ("verdict", {"verdict": "INCONCLUSIVE"}),
+        ("binding", {"binding": "0.0.0.0:18080"}),
+        ("/api/products", {"api_status": "503"}),
+        ("flagd cpu", {"flagd_cpu": "500m"}),
+        ("opensearch RSS", {"opensearch_mem": "1900Mi"}),
+    ],
+    ids=["verdict", "binding", "api_products", "flagd_cpu", "opensearch_rss"],
+)
+def test_invariant_each_signal_fails_the_gate_on_its_own(
+    signal: str, overrides: dict[str, Any]
+) -> None:
+    """One field changed from a passing tick, and the gate must fail for THAT signal.
+
+    Asserting the signal name rather than just `passed is False` is the point: it
+    is what stops one over-broad condition from passing itself off as six.
+    """
+    ticks = [_tick(1), _tick(2, **overrides), _tick(3)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == [signal]
+
+
+@pytest.mark.parametrize(
+    ("signal", "overrides"),
+    [
+        ("namespace restarts", {"namespace_restarts": 2}),
+        ("opensearch restarts", {"opensearch_restarts": "2"}),
+    ],
+    ids=["namespace", "opensearch"],
+)
+def test_invariant_a_restart_climb_fails_the_gate(signal: str, overrides: dict[str, Any]) -> None:
+    """Sixth signal. A climb, because the docstring says "mid-trial"."""
+    ticks = [_tick(1), _tick(2, **overrides)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == [signal]
+    assert "the count rose 0 -> 2" in verdict.failures[0].detail
+
+
+def test_restarts_that_predate_the_soak_do_not_fail_it() -> None:
+    """The counterpart to the climb test, and the reason it is a delta.
+
+    opensearch OOMKilled five times before D-029 raised its limit. A pod carrying
+    those restarts into a soak is history. Gating on the absolute count would make
+    the baseline permanently uncertifiable without deleting the pod.
+    """
+    ticks = [_tick(i, opensearch_restarts="5", namespace_restarts=5) for i in range(1, 4)]
+
+    assert soak.evaluate_gate(ticks).passed is True
+
+
+@pytest.mark.parametrize("marker", ["?", "?multi"], ids=["missing", "ambiguous"])
+@pytest.mark.parametrize(
+    ("signal", "field"),
+    [
+        ("flagd cpu", "flagd_cpu"),
+        ("opensearch RSS", "opensearch_mem"),
+        ("opensearch restarts", "opensearch_restarts"),
+    ],
+    ids=["flagd_cpu", "opensearch_mem", "opensearch_restarts"],
+)
+def test_invariant_an_unreadable_gating_signal_fails_the_gate(
+    signal: str, field: str, marker: str
+) -> None:
+    """SEN-1: "make ? a hard failure, not a glyph."
+
+    An unreadable signal is not a quiet one. Before this, `top_pod` could return
+    `?` for a missing flagd or opensearch pod and the soak would still certify the
+    baseline, because nothing ever compared against the marker.
+    """
+    ticks = [_tick(1), _tick(2, **{field: marker})]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False, f"{marker!r} in {field} did not fail the gate"
+    assert signal in verdict.signals()
+    assert "unreadable" in " ".join(f.detail for f in verdict.failures)
+
+
+def test_invariant_namespace_restarts_minus_one_is_unreadable_not_a_count() -> None:
+    """`namespace_restarts` signals failure as -1 rather than a marker (SEN-7).
+
+    -1 restarts is not a fact about the cluster. Read as a number it is also the
+    SMALLEST value in the series, so a delta gate would read a failed kubectl as
+    the quietest possible reading.
+    """
+    ticks = [_tick(1), _tick(2, namespace_restarts=-1)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["namespace restarts"]
+    assert "unreadable" in verdict.failures[0].detail
+
+
+def test_an_empty_soak_is_not_a_pass() -> None:
+    """`all([])` is True, so an empty tick list used to satisfy the old predicate."""
+    verdict = soak.evaluate_gate([])
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["ticks"]
+
+
+def test_node_cpu_and_flagd_mem_are_reported_but_do_not_gate() -> None:
+    """The two deliberate non-gating signals, pinned so the exception stays explicit.
+
+    Both are host context rather than rig health. If a future change makes either
+    gate, this test fails and forces the docstring to be updated with it.
+    """
+    ticks = [_tick(1), _tick(2, node_cpu="?multi", flagd_mem="?")]
+
+    assert soak.evaluate_gate(ticks).passed is True
+
+
+def test_the_flagd_cpu_ceiling_is_a_parameter_not_a_hardcoded_constant() -> None:
+    """SEN-2 will read the live limit. The gate must already accept it."""
+    ticks = [_tick(1, flagd_cpu="300m")]
+
+    assert soak.evaluate_gate(ticks, flagd_cpu_limit_m=500).passed is True
+    assert soak.evaluate_gate(ticks, flagd_cpu_limit_m=250).passed is False
+
+
+def test_cpu_bare_number_is_cores_not_millicores() -> None:
+    """Misreading `2` as 2m would make a pinned CPU the quietest tick in the soak."""
+    assert soak._cpu_m("487m") == 487
+    assert soak._cpu_m("2") == 2000
+    assert soak._cpu_m("  3m  ") == 3
+    # "1.5m" is no longer junk: decimals became valid when SEN-1's explainer pass
+    # showed that rejecting them would turn a readable `cpu: 0.5` limit into a
+    # gate failure. Sub-millicore precision rounds, since Kubernetes has none.
+    assert soak._cpu_m("1.5m") == 2
+    for junk in ("?", "?multi", "", "abc", "-5m", "5mm", "m", "1.2.3"):
+        assert soak._cpu_m(junk) is None, junk
 
 
 def test_exit_codes_are_stable() -> None:
@@ -412,3 +564,88 @@ def test_invariant_every_read_names_the_k3d_context(monkeypatch: pytest.MonkeyPa
     namespaced = [argv for argv in seen if "top" not in argv or "pod" in argv]
     for argv in namespaced:
         assert "-n" in argv and soak.NAMESPACE in argv, f"not namespaced: {argv}"
+
+
+# --------------------------------------------------------------------------
+# Found by the SEN-1 explainer pass: the gate reported a FALLING restart
+# counter as having climbed, and _cpu_m rejected valid Kubernetes decimals.
+# --------------------------------------------------------------------------
+
+
+def test_invariant_a_falling_restart_count_is_not_reported_as_a_climb() -> None:
+    """min(counts)/max(counts) detects a bad series but cannot say which way.
+
+    A restart counter only resets when the pod is replaced, so a fall is a real
+    failure -- but the old wording told the operator the count had climbed 0 -> 5
+    when it had in fact fallen 5 -> 0. An inverted fact about the cluster is worse
+    than no detail at all, because it sends the reader looking for the wrong event.
+    """
+    ticks = [
+        _tick(1, namespace_restarts=5),
+        _tick(2, namespace_restarts=5),
+        _tick(3, namespace_restarts=0),
+    ]
+
+    verdict = soak.evaluate_gate(ticks)
+    detail = verdict.failures[0].detail
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["namespace restarts"]
+    assert "FELL 5 -> 0" in detail
+    assert "replaced mid-soak" in detail
+    assert "climbed" not in detail, f"a fall was reported as a climb: {detail!r}"
+
+
+def test_invariant_cpu_accepts_the_decimal_quantities_kubernetes_allows() -> None:
+    """`cpu: 0.5` is an ordinary limit, and SEN-2 will feed the live limit here.
+
+    Rejecting it would not mean "ignored": evaluate_gate turns an unreadable CPU
+    reading into a gate FAILURE, so a perfectly valid 0.5 would have failed the
+    gate as unreadable.
+    """
+    assert soak._cpu_m("0.5") == 500
+    assert soak._cpu_m("1.5") == 1500
+    assert soak._cpu_m("487m") == 487
+    assert soak._cpu_m("2") == 2000
+
+    # And a live limit expressed as a decimal must gate, not fail as unreadable.
+    ticks = [_tick(1, flagd_cpu="0.5")]
+    verdict = soak.evaluate_gate(ticks, flagd_cpu_limit_m=1000)
+    assert verdict.passed is True, "a readable 0.5-core reading was treated as unreadable"
+
+
+def test_invariant_an_unreadable_restart_count_fails_the_gate() -> None:
+    """One of the two gating conditions D-032's first break table did not cover."""
+    ticks = [_tick(1), _tick(2, opensearch_restarts=soak.MISSING)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["opensearch restarts"]
+    assert "unreadable" in verdict.failures[0].detail
+
+
+def test_invariant_an_unreadable_opensearch_reading_fails_the_gate() -> None:
+    """The other one -- and it guards the component this file was written for."""
+    ticks = [_tick(1), _tick(2, opensearch_mem=soak.AMBIGUOUS)]
+
+    verdict = soak.evaluate_gate(ticks)
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["opensearch RSS"]
+    assert "unreadable" in verdict.failures[0].detail
+
+
+def test_the_opensearch_threshold_is_injectable_like_the_cpu_one() -> None:
+    """SEN-6 tightens this threshold; it must not have to reshape the gate to do it.
+
+    The parameter is named `max_fraction_of_limit`, not `headroom`: it holds the
+    fraction of the limit ALLOWED (0.9), which is the complement of the headroom
+    (0.1). A caller reading it as headroom would pass 0.1 and invert the gate into
+    one that fails every healthy reading.
+    """
+    ticks = [_tick(1, opensearch_mem="1000Mi")]
+
+    assert soak.evaluate_gate(ticks).passed is True
+    assert soak.evaluate_gate(ticks, max_fraction_of_limit=0.4).passed is False
+    assert soak.evaluate_gate(ticks, opensearch_limit_mi=1000).passed is False

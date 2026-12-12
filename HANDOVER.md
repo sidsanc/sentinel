@@ -10,43 +10,95 @@ file is stale: fix it before doing anything else.
 
 ## Open right now
 
+**PR #5 is open and awaiting merge** (SEN-1, branch
+`sidsanc4998/sen-1-soak-gate-certifies-2-of-the-6-signals-its`): the soak gate now gates on
+all six watched signals, and an unreadable reading fails the gate rather than being treated
+as quiet. `ruff`, `mypy --strict` (14 files), **181 passed**. All ELEVEN gating conditions
+break-verified. See D-032.
+
+The rule-11 explainer pass on that PR found four real things, all fixed in a second commit
+on the branch: a falling restart counter reported as having *climbed*, `_cpu_m` rejecting the
+valid Kubernetes decimals SEN-2 is about to feed it, a `headroom` kwarg named for the
+complement of what it held, and two docstring claims broader than the diff supported. It also
+counted the gating conditions and found the first break table covered eight of ten; the two
+uncovered were the unreadable branches, which are this ticket's own headline. Now eleven of
+eleven.
+
 **PR #4 is merged** (GLA-18, merge commit `89cc940`, CI green on `main`): tests for
-`chaos/soak.py` and `chaos/flags.py`, plus the six defects they exposed. `ruff`, `mypy --strict`
-(14 files), **156 passed**. Break-verified in two independent rounds; the rule-11 explainer
-pass then found a real bug I had introduced (argparse exiting 2, which collides with
-`EXIT_UNREACHABLE`) and two overclaims in D-031's verification table, all corrected in a
-second commit on the branch. See D-031.
+`chaos/soak.py` and `chaos/flags.py`, plus the six defects they exposed. **156 passed** at
+that point. See D-031.
 
 **CI exists and fires** (GLA-14, merged as PR #3): `.github/workflows/ci.yml` runs `ruff
 check`, `ruff format --check`, `mypy --strict` and `pytest` on every push and PR, both gates
-break-verified. Two things are NOT done and need a human:
+break-verified.
 
-- **`GROQ_API_KEY` is not set as a repo secret**, so the preflight job has never actually
-  run. It reports success while printing that the check did not run. `gh secret list` is
-  empty.
+**`GROQ_API_KEY` is now set** (2026-12-12), and the preflight job ran for the first time.
+Verified by reading the job log rather than its status, because this job is built to go green
+either way:
+
+```
+OK    primary   groq/openai/gpt-oss-120b  (listed by the provider)
+SKIP  fallback  ollama/llama3.2  (Ollama is not reachable -- cannot verify (is it running?))
+```
+
+So the primary is now checked against Groq's live API on every run. A dead primary **does**
+fail that job -- verified by running it, exit 1, non-strict:
+
+```
+$ SENTINEL_PRIMARY_MODEL=groq/openai/model-that-does-not-exist python -m sentinel.preflight
+  FAIL  primary   groq/openai/model-that-does-not-exist  (NOT listed by the provider)
+  exit=1
+```
+
+The hole is narrower and worse: every *could not ask* collapses into a pass. An unset key, an
+expired key, a 401, a 429, a Groq outage or a schema change all return `None` from
+`_hosted_has` -- `except Exception` at `preflight.py:77` -- which prints SKIP and exits 0.
+Verified: `GROQ_API_KEY= python -m sentinel.preflight` -> `SKIP primary`, exit 0. So the day
+the key rotates, CI goes green having verified nothing and says nothing about it.
+`preflight.py:18-22` names that exact scenario and says `--strict` is the defence; CI is
+deliberately non-strict, because strict treats the unreachable Ollama fallback as a failure
+too. The flag is too coarse, not wrong. And since nothing is a required check, even a red
+preflight does not block a merge. That is **SEN-13**, which also records two stale claims
+nearby: `Makefile:120` says
+`check-docker-strict` is "What CI runs" (it is not -- nothing invokes it), and
+`preflight.py:16` tells CI to run strict, which `ci.yml` explains at length why it does not.
+
+One thing is still NOT done and needs a human:
+
 - **`main` has no branch protection.** Verified: `gh api .../branches/main/protection` ->
-  404, and every check on PR #4 reports `isRequired: false`. Linear therefore shows any PR
+  404, and every check on PR #5 reports `isRequired: false`. Linear therefore shows any PR
   as "ready to merge" regardless of CI. Make `lint, types, tests` required.
 
 Linear: workspace `Glasshouse-project`, project **Sentinel**. Sentinel work now lives in its
-own team, **Sentinel (SEN)**, created 2026-12-11. The seven open tickets were moved and
-renumbered; the two Done ones stayed in Glasshouse because their identifiers are in `main`:
+own team, **Sentinel (SEN)**, created 2026-12-11. All nine original tickets were moved and
+renumbered:
 
 | was | now | |
 |---|---|---|
-| GLA-15 | **SEN-1** | widen the soak gate -- next |
+| GLA-15 | **SEN-1** | widen the soak gate -- PR #5, open |
 | GLA-16 | **SEN-2** | the install "contract" is only a comment |
 | GLA-17 | **SEN-3** | soak never checks nothing is injected |
 | GLA-19 | **SEN-4** | stale numbers inside VERIFIED-BY claims |
 | GLA-20 | **SEN-5** | codify the PR format in CLAUDE.md |
 | GLA-21 | **SEN-6** | trend Mi/tick divides by the wrong denominator |
 | GLA-22 | **SEN-7** | four soak readers untested |
-| GLA-14 | *stays GLA* | CI gate -- Done, merged |
-| GLA-18 | *stays GLA* | chaos/ tests -- Done, merged |
+| GLA-14 | **SEN-8** | CI gate -- Done, merged |
+| GLA-18 | **SEN-9** | chaos/ tests -- Done, merged |
 
-Work order: **SEN-1** first (it MUST invert
-`test_gate_currently_ignores_four_of_its_six_signals_see_gla15`, and should rename it off the
-old identifier in the same commit), then SEN-3, SEN-2, SEN-4, SEN-5.
+Filed from SEN-1's explainer pass: **SEN-10** (`namespace_restarts` sums before differencing,
+so offsetting restarts cancel), **SEN-11** (break-verification is hand-rolled and thrown away
+each time -- make it `make break-verify`) and **SEN-12** (the verdict-to-exit-code hop, the
+only part CI observes, is untested). Filed from the secret being set: **SEN-13** (CI still
+cannot fail on a dead primary model).
+
+**Watch out for this.** Closing the eight misfiled issues in the wrong repo
+(`sidsanc/glasshouse`) with `gh issue close --reason "not planned"` propagated through
+Linear's GitHub sync and **cancelled SEN-2 through SEN-7**. The mechanism is confirmed: the
+one closed `--reason completed` went to Done instead. All six were restored to Backlog the
+same session. Deleting the stale Linear attachment does not help if the GitHub issue is
+closed first -- unlink before closing, or expect the status to follow.
+
+Work order after SEN-1: SEN-3, SEN-2, SEN-10, SEN-11, SEN-12, SEN-4, SEN-5, SEN-6, SEN-7.
 
 Old identifiers still resolve -- Linear redirects moved issues' URLs and keeps the old IDs
 searchable -- so `[GLA-18]` in commit messages and the GLA references inside D-031 remain
