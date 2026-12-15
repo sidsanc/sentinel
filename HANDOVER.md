@@ -6,7 +6,8 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-12-11 · by Claude Opus 5 (Claude Code), CI gate landed; chaos/ tests landed
+**Last updated:** 2026-12-15 · by Claude Opus 5 (Claude Code), CI hardening landed (PR #6);
+PR #5 merged `main` in and is mergeable
 
 ## Open right now
 
@@ -16,6 +17,12 @@ all six watched signals, and an unreadable reading fails the gate rather than be
 as quiet. `ruff`, `mypy --strict` (14 files), **181 passed**. All ELEVEN gating conditions
 break-verified. See D-032.
 
+That branch now carries a **merge of `main`** (`0748546`), not a rebase -- never force-push a
+branch with an open PR. The only conflict was `DECISIONS.md`, where D-033 and D-032 both
+insert ahead of D-031; both are kept, newest first. Checked by diffing the result against
+each parent: zero deletions against either, so neither entry was rewritten (CONSTRAINTS #14).
+CI on the merged head (`49470638780`) is green on all three jobs, read from the log.
+
 The rule-11 explainer pass on that PR found four real things, all fixed in a second commit
 on the branch: a falling restart counter reported as having *climbed*, `_cpu_m` rejecting the
 valid Kubernetes decimals SEN-2 is about to feed it, a `headroom` kwarg named for the
@@ -24,13 +31,27 @@ counted the gating conditions and found the first break table covered eight of t
 uncovered were the unreadable branches, which are this ticket's own headline. Now eleven of
 eleven.
 
+**PR #6 is merged** (SEN-14, merge commit `b79a6f1`, CI green on `main`): CI now builds the
+dev image, runs `mypy --strict` *inside* it, builds the runtime image and asserts it ships
+neither `tests/` nor `chaos/`. That job exists because the only working local gate on this
+host is `make check-docker`, and nothing checked that the image it runs in still builds --
+a missing `COPY chaos ./chaos` broke it on 2026-11-24 and only a human noticed. Also:
+`cancel-in-progress` is now off for `main` only, `postgres` is pinned to `16.16-alpine` in
+CI *and* compose, `persist-credentials: false` on every checkout, and `actionlint` gates the
+workflow file itself. The first three of those were break-verified -- the gate watched to go
+red, then restored byte-identical; the other three cannot be (a race on `main`, a pinned
+tag, a dropped credential) and D-033 says so rather than implying coverage.
+
 **PR #4 is merged** (GLA-18, merge commit `89cc940`, CI green on `main`): tests for
 `chaos/soak.py` and `chaos/flags.py`, plus the six defects they exposed. **156 passed** at
 that point. See D-031.
 
-**CI exists and fires** (GLA-14, merged as PR #3): `.github/workflows/ci.yml` runs `ruff
-check`, `ruff format --check`, `mypy --strict` and `pytest` on every push and PR, both gates
-break-verified.
+**CI exists and fires** (GLA-14, merged as PR #3; widened by PR #6): `.github/workflows/ci.yml`
+runs `ruff check`, `ruff format --check`, `mypy --strict`, `pytest` and `actionlint` on every
+push and PR, and in a second job builds both image stages. Each gate added to it was
+break-verified as it landed, except the three D-033 names as unverifiable by construction.
+It still does **not** run the cluster gates (`cluster-up`, `probe-route`, `probe-check`,
+`soak`) anywhere -- that is **SEN-16**.
 
 **`GROQ_API_KEY` is now set** (2026-12-12), and the preflight job ran for the first time.
 Verified by reading the job log rather than its status, because this job is built to go green
@@ -67,7 +88,9 @@ One thing is still NOT done and needs a human:
 
 - **`main` has no branch protection.** Verified: `gh api .../branches/main/protection` ->
   404, and every check on PR #5 reports `isRequired: false`. Linear therefore shows any PR
-  as "ready to merge" regardless of CI. Make `lint, types, tests` required.
+  as "ready to merge" regardless of CI -- it says `mergeStatus: ready` on PR #5 right now.
+  Make both `lint, types, tests` and `image builds, and the gate runs inside it` required.
+  Until that is done, everything CI proves is advisory.
 
 Linear: workspace `Glasshouse-project`, project **Sentinel**. Sentinel work now lives in its
 own team, **Sentinel (SEN)**, created 2026-12-11. All nine original tickets were moved and
@@ -89,7 +112,12 @@ Filed from SEN-1's explainer pass: **SEN-10** (`namespace_restarts` sums before 
 so offsetting restarts cancel), **SEN-11** (break-verification is hand-rolled and thrown away
 each time -- make it `make break-verify`) and **SEN-12** (the verdict-to-exit-code hop, the
 only part CI observes, is untested). Filed from the secret being set: **SEN-13** (CI still
-cannot fail on a dead primary model).
+cannot fail on a dead primary model). Filed from the CI audit that became PR #6: **SEN-14**
+(CI hardening -- Done), **SEN-15** (`pip-audit` reports **65 advisories across 7 shipped
+packages**; adding the scanner now would mean either a red build on arrival or an ignore list
+of 65 CVE ids, and `litellm` is D-005 territory), **SEN-16** (no job anywhere runs the
+cluster gates) and **SEN-17** (`pytest` runs with `SENTINEL_TRACES_ENABLED=false`, so the
+OTLP path the fallback is supposed to be visible on is never exercised in CI).
 
 **Watch out for this.** Closing the eight misfiled issues in the wrong repo
 (`sidsanc/glasshouse`) with `gh issue close --reason "not planned"` propagated through
@@ -98,7 +126,8 @@ one closed `--reason completed` went to Done instead. All six were restored to B
 same session. Deleting the stale Linear attachment does not help if the GitHub issue is
 closed first -- unlink before closing, or expect the status to follow.
 
-Work order after SEN-1: SEN-3, SEN-2, SEN-10, SEN-11, SEN-12, SEN-4, SEN-5, SEN-6, SEN-7.
+Work order after SEN-1: SEN-3, SEN-2, SEN-10, SEN-11, SEN-12, SEN-13, SEN-15, SEN-16,
+SEN-17, SEN-4, SEN-5, SEN-6, SEN-7.
 
 Old identifiers still resolve -- Linear redirects moved issues' URLs and keeps the old IDs
 searchable -- so `[GLA-18]` in commit messages and the GLA references inside D-031 remain
