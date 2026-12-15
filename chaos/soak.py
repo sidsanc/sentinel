@@ -26,9 +26,28 @@ What it watches, and why each one is here rather than being assumed:
 Exit 0 only if every tick returned SUCCESSFUL. Anything else is exit 1: this is
 a gate, not a report.
 
-NOTE (GLA-15): only `verdict` and `binding` currently gate. The other four are
-reported but do not fail the run. That gap is real and tracked separately; this
-docstring describes what is watched, not what is enforced.
+All six gate (SEN-1). Each one can fail the run on its own, and all ELEVEN
+gating conditions below were break-verified against a named test -- neutralised
+one at a time, the named test watched to go red, this file restored and confirmed
+byte-identical. D-032 lists the table. Two deliberate limits:
+
+  * opensearch RSS gates on HEADROOM (max reading under 90% of the limit), not
+    on the slope. The slope's `Mi/tick` divides by surviving readings rather
+    than elapsed ticks, so gating on it would gate on a wrong number. SEN-6
+    fixes that arithmetic and then adds the slope to this gate.
+
+    Be concrete about what that leaves open, because it is the signal's whole
+    stated point: a monotone 400 -> 1800Mi climb, 88% of the limit, PASSES this
+    gate today. Only the ceiling is enforced, not the trajectory toward it.
+  * flagd's CPU ceiling is the 500m constant from D-029, not the live limit.
+    Reading it live needs a cluster, and this predicate is pure so it can be
+    tested without one. SEN-2 owns closing that duplication.
+
+A reading that cannot be read FAILS the gate for the signal it belongs to. An
+unreadable signal is not a quiet one; see D-031. `node_cpu` and `flagd_mem` are
+the exceptions, because they are host context rather than rig health.
+`node_cpu` is printed in the summary; `flagd_mem` is only written to `--out`
+and is printed nowhere, so it is RECORDED rather than reported (SEN-7).
 
 ## Readings that cannot be read say so
 
@@ -77,6 +96,19 @@ LOOPBACK_BIND: Final = "127.0.0.1:18080"
 NEW_OPENSEARCH_LIMIT_MI: Final = 2048
 OLD_OPENSEARCH_LIMIT_MI: Final = 1100
 
+# D-029 gave flagd a 500m CPU limit. Hardcoded rather than read from the live
+# pod, because this gate is a pure predicate and must stay testable without a
+# cluster. SEN-2 owns removing the duplication by reading the running object.
+FLAGD_CPU_LIMIT_M: Final = 500
+
+# opensearch must keep HEADROOM under its limit, not merely sit below it: a
+# reading at 99% is a pod about to die, and D-029 raised this limit precisely
+# because it OOMKilled five times against the old one.
+OPENSEARCH_GATE_FRACTION: Final = 0.9
+
+SUCCESSFUL: Final = "SUCCESSFUL"
+API_OK: Final = "200"
+
 MISSING: Final = "?"
 AMBIGUOUS: Final = "?multi"
 
@@ -107,6 +139,7 @@ _DECIMAL_SUFFIX_TO_MI: Final[dict[str, float]] = {
     "T": 1000.0**4 / BYTES_PER_MI,
 }
 _QUANTITY_RE: Final = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([A-Za-z]*)$")
+_CPU_RE: Final = re.compile(r"([0-9]+(?:\.[0-9]+)?)(m?)")
 
 
 @dataclass
@@ -332,6 +365,186 @@ def _report_opensearch_trend(ticks: list[Tick]) -> None:
         print(f"    trend flat ({per_tick:+.2f} Mi/tick); {headroom}Mi headroom.")
 
 
+def _cpu_m(value: str) -> int | None:
+    """Millicores from a `kubectl top` CPU reading, or None if unreadable.
+
+    `kubectl top` prints millicores (`487m`) today, which is the only producer
+    feeding this function right now. A bare number means whole cores and is
+    scaled: misreading `2` as 2m would turn a pinned CPU into the quietest
+    reading in the soak.
+
+    Decimals are accepted because `0.5` and `1.5` are ordinary Kubernetes CPU
+    quantities and SEN-2 will feed the LIVE limit through here. Rejecting them
+    would not mean "ignored": `evaluate_gate` turns None into a gate FAILURE for
+    flagd cpu, so a perfectly readable `cpu: 0.5` limit would have failed the
+    gate as unreadable.
+    """
+    match = _CPU_RE.fullmatch(value.strip())
+    if match is None:
+        return None
+    amount = float(match.group(1))
+    return round(amount) if match.group(2) == "m" else round(amount * 1000)
+
+
+@dataclass(frozen=True)
+class GateFailure:
+    """One named signal, and why it failed. The name is what tests assert on."""
+
+    signal: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    """The gate's decision plus every reason for it, not just the first."""
+
+    passed: bool
+    failures: tuple[GateFailure, ...]
+
+    def signals(self) -> list[str]:
+        return sorted({f.signal for f in self.failures})
+
+
+def _restart_counts(raw: list[str]) -> tuple[list[int], list[str]]:
+    """Split restart readings into usable counts and unreadable values.
+
+    A negative number counts as unreadable: `namespace_restarts` signals its own
+    failure with -1 rather than a marker (SEN-7), and -1 restarts is not a fact
+    about the cluster.
+    """
+    good: list[int] = []
+    bad: list[str] = []
+    for value in raw:
+        text = value.strip()
+        if text.isdigit():
+            good.append(int(text))
+        else:
+            bad.append(value)
+    return good, sorted(set(bad))
+
+
+def evaluate_gate(
+    ticks: list[Tick],
+    *,
+    flagd_cpu_limit_m: int = FLAGD_CPU_LIMIT_M,
+    opensearch_limit_mi: int = NEW_OPENSEARCH_LIMIT_MI,
+    max_fraction_of_limit: float = OPENSEARCH_GATE_FRACTION,
+) -> GateVerdict:
+    """Judge a soak. Pure: no printing, no cluster, no clock.
+
+    Separated from `summarise` so each signal can be failed on its own in a test.
+    While the gate was `all(verdict) and not bad_bind`, four of the six watched
+    signals could not be break-verified AGAINST THE GATE, because they did not
+    participate in the verdict -- there was no failing verdict to produce. Two of
+    those four did have report-level break-verifications in D-031's round B; the
+    gap was the gate, not every test that touched them.
+    """
+    if not ticks:
+        return GateVerdict(
+            False,
+            (GateFailure("ticks", "the soak produced no ticks at all"),),
+        )
+
+    failures: list[GateFailure] = []
+    total = len(ticks)
+
+    # 1. The oracle. One INCONCLUSIVE in a quiet baseline is a flaky instrument,
+    #    and a flaky instrument biases BOTH arms toward "not recovered" (D-028).
+    off_verdict = sorted({t.verdict for t in ticks} - {SUCCESSFUL})
+    if off_verdict:
+        count = sum(1 for t in ticks if t.verdict != SUCCESSFUL)
+        failures.append(
+            GateFailure("verdict", f"{count}/{total} ticks were not {SUCCESSFUL}: {off_verdict}")
+        )
+
+    # 2. The LB must stay on loopback. It silently bound 0.0.0.0 once.
+    bad_bind = sorted({t.binding for t in ticks} - {LOOPBACK_BIND})
+    if bad_bind:
+        failures.append(GateFailure("binding", f"the LB left loopback: {bad_bind}"))
+
+    # 3. /api/products. The docstring's own argument for collecting it is that
+    #    `store` read 12/12 in the same minute this read 0/12, so the root being
+    #    green is not health -- and then it graded only on the root.
+    bad_api = sorted({t.api_status for t in ticks} - {API_OK})
+    if bad_api:
+        count = sum(1 for t in ticks if t.api_status != API_OK)
+        failures.append(
+            GateFailure("/api/products", f"{count}/{total} ticks were not {API_OK}: {bad_api}")
+        )
+
+    # 4. Restarts, as a CLIMB rather than an absolute count. The docstring says
+    #    "an unprompted restart MID-TRIAL", which is a delta: a pod that already
+    #    had five restarts before the soak began is history, not a quiet-baseline
+    #    failure. A count that rises while nothing is injected is.
+    for label, raw in (
+        ("namespace restarts", [str(t.namespace_restarts) for t in ticks]),
+        ("opensearch restarts", [t.opensearch_restarts for t in ticks]),
+    ):
+        counts, unreadable = _restart_counts(raw)
+        if unreadable:
+            failures.append(GateFailure(label, f"unreadable on some ticks: {unreadable}"))
+        # Consecutive readings rather than min/max. Both detect the same bad
+        # series, but min/max cannot say WHICH WAY the count moved: it reported a
+        # counter falling 5 -> 0 as "climbed 0 -> 5", handing the operator an
+        # inverted fact about its own cluster. A fall is still a failure -- a
+        # restart counter only resets when the pod is replaced, and a pod being
+        # replaced underneath the soak is not a quiet baseline either.
+        steps = list(zip(counts, counts[1:], strict=False))
+        rose = [(before, after) for before, after in steps if after > before]
+        fell = [(before, after) for before, after in steps if after < before]
+        if rose:
+            failures.append(
+                GateFailure(
+                    label,
+                    f"restarted mid-soak: the count rose {rose[0][0]} -> "
+                    f"{max(after for _, after in rose)}",
+                )
+            )
+        if fell:
+            failures.append(
+                GateFailure(
+                    label,
+                    f"the count FELL {fell[0][0]} -> {fell[0][1]}, so a pod was replaced mid-soak",
+                )
+            )
+
+    # 5. flagd CPU against its limit. Nothing in this file compared them before.
+    readings = [(t.flagd_cpu, _cpu_m(t.flagd_cpu)) for t in ticks]
+    unreadable_cpu = sorted({raw for raw, milli in readings if milli is None})
+    if unreadable_cpu:
+        failures.append(GateFailure("flagd cpu", f"unreadable on some ticks: {unreadable_cpu}"))
+    at_limit = [milli for _, milli in readings if milli is not None and milli >= flagd_cpu_limit_m]
+    if at_limit:
+        failures.append(
+            GateFailure(
+                "flagd cpu",
+                f"{len(at_limit)}/{total} ticks reached its {flagd_cpu_limit_m}m "
+                f"limit (worst {max(at_limit)}m)",
+            )
+        )
+
+    # 6. opensearch RSS headroom. See the module docstring: this gates on the
+    #    ceiling, not the slope, because the slope's denominator is wrong (SEN-6).
+    ceiling = opensearch_limit_mi * max_fraction_of_limit
+    memory = [(t.opensearch_mem, _mi(t.opensearch_mem)) for t in ticks]
+    unreadable_mem = sorted({raw for raw, value in memory if value is None})
+    if unreadable_mem:
+        failures.append(
+            GateFailure("opensearch RSS", f"unreadable on some ticks: {unreadable_mem}")
+        )
+    hot = [value for _, value in memory if value is not None and value >= ceiling]
+    if hot:
+        failures.append(
+            GateFailure(
+                "opensearch RSS",
+                f"reached {max(hot)}Mi, at or past {max_fraction_of_limit:.0%} of the "
+                f"{opensearch_limit_mi}Mi limit",
+            )
+        )
+
+    return GateVerdict(not failures, tuple(failures))
+
+
 def summarise(ticks: list[Tick]) -> bool:
     print("\n===== SOAK SUMMARY =====")
     print(f"ticks: {len(ticks)}")
@@ -366,14 +579,24 @@ def summarise(ticks: list[Tick]) -> bool:
 
     _report_opensearch_trend(ticks)
 
-    bad_bind = {t.binding for t in ticks} - {LOOPBACK_BIND}
-    if bad_bind:
-        print(f"\n  !! the LB left loopback during the soak: {sorted(bad_bind)}")
+    verdict = evaluate_gate(ticks)
 
-    passed = all(t.verdict == "SUCCESSFUL" for t in ticks) and not bad_bind
-    good = sum(1 for t in ticks if t.verdict == "SUCCESSFUL")
-    print(f"\nQUIET-BASELINE GATE: {'PASS' if passed else 'FAIL'} ({good}/{len(ticks)} SUCCESSFUL)")
-    return passed
+    # Every reason is printed, not just the first. A gate that reports one
+    # failure invites fixing that one and re-running into the next.
+    for failure in verdict.failures:
+        print(f"\n  !! {failure.signal}: {failure.detail}")
+
+    good = sum(1 for t in ticks if t.verdict == SUCCESSFUL)
+    if verdict.passed:
+        print(f"\nQUIET-BASELINE GATE: PASS ({good}/{len(ticks)} {SUCCESSFUL})")
+    else:
+        # The verdict tally used to be the whole headline, which now reads as a
+        # contradiction: "FAIL (5/5 SUCCESSFUL)" is true but looks like a bug in
+        # the gate. Lead with what failed.
+        names = ", ".join(verdict.signals())
+        print(f"\nQUIET-BASELINE GATE: FAIL on {len(verdict.signals())} signal(s): {names}")
+        print(f"  (oracle verdict was {good}/{len(ticks)} {SUCCESSFUL})")
+    return verdict.passed
 
 
 def main(argv: list[str] | None = None) -> int:
