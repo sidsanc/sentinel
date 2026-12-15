@@ -2,7 +2,10 @@ name: sentinel
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Pinned, and pinned to the SAME tag as .github/workflows/ci.yml. `16-alpine`
+    # floats; ci.yml keeps CI and local on one image on purpose, so a bump here
+    # that is not made there is drift. SEN-14.
+    image: postgres:16.16-alpine
     environment:
       POSTGRES_USER: sentinel
       POSTGRES_PASSWORD: sentinel
