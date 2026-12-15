@@ -6,22 +6,20 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-12-15 · by Claude Opus 5 (Claude Code), CI hardening landed (PR #6);
-PR #5 merged `main` in and is mergeable
+**Last updated:** 2026-12-15 · by Claude Opus 5 (Claude Code), PR #6 and PR #5 both merged;
+the widened soak gate is on `main`
 
 ## Open right now
 
-**PR #5 is open and awaiting merge** (SEN-1, branch
-`sidsanc4998/sen-1-soak-gate-certifies-2-of-the-6-signals-its`): the soak gate now gates on
+**PR #5 is merged** (SEN-1, merge commit `9a7984c`, 2026-12-15): the soak gate now gates on
 all six watched signals, and an unreadable reading fails the gate rather than being treated
-as quiet. `ruff`, `mypy --strict` (14 files), **181 passed**. All ELEVEN gating conditions
-break-verified. See D-032.
+as quiet. `ruff`, `mypy --strict` (14 files), **181 passed** -- that count is now `main`'s.
+All ELEVEN gating conditions break-verified. See D-032.
 
-That branch now carries a **merge of `main`** (`0748546`), not a rebase -- never force-push a
-branch with an open PR. The only conflict was `DECISIONS.md`, where D-033 and D-032 both
-insert ahead of D-031; both are kept, newest first. Checked by diffing the result against
-each parent: zero deletions against either, so neither entry was rewritten (CONSTRAINTS #14).
-CI on the merged head (`49470638780`) is green on all three jobs, read from the log.
+It went in as a **merge of `main`** (`0748546`), not a rebase -- never force-push a branch
+with an open PR. The only conflict was `DECISIONS.md`, where D-033 and D-032 both insert
+ahead of D-031; both are kept, newest first. Checked by diffing the result against each
+parent: zero deletions against either, so neither entry was rewritten (CONSTRAINTS #14).
 
 The rule-11 explainer pass on that PR found four real things, all fixed in a second commit
 on the branch: a falling restart counter reported as having *climbed*, `_cpu_m` rejecting the
@@ -87,9 +85,9 @@ nearby: `Makefile:120` says
 One thing is still NOT done and needs a human:
 
 - **`main` has no branch protection.** Verified: `gh api .../branches/main/protection` ->
-  404, and every check on PR #5 reports `isRequired: false`. Linear therefore shows any PR
-  as "ready to merge" regardless of CI -- it says `mergeStatus: ready` on PR #5 right now.
-  Make both `lint, types, tests` and `image builds, and the gate runs inside it` required.
+  404, and every check on PR #5 reported `isRequired: false` right up to the merge, so
+  Linear showed it as "ready to merge" on CI it was not gating on. Make both
+  `lint, types, tests` and `image builds, and the gate runs inside it` required.
   Until that is done, everything CI proves is advisory.
 
 Linear: workspace `Glasshouse-project`, project **Sentinel**. Sentinel work now lives in its
@@ -98,7 +96,7 @@ renumbered:
 
 | was | now | |
 |---|---|---|
-| GLA-15 | **SEN-1** | widen the soak gate -- PR #5, open |
+| GLA-15 | **SEN-1** | widen the soak gate -- Done, merged |
 | GLA-16 | **SEN-2** | the install "contract" is only a comment |
 | GLA-17 | **SEN-3** | soak never checks nothing is injected |
 | GLA-19 | **SEN-4** | stale numbers inside VERIFIED-BY claims |
@@ -126,8 +124,8 @@ one closed `--reason completed` went to Done instead. All six were restored to B
 same session. Deleting the stale Linear attachment does not help if the GitHub issue is
 closed first -- unlink before closing, or expect the status to follow.
 
-Work order after SEN-1: SEN-3, SEN-2, SEN-10, SEN-11, SEN-12, SEN-13, SEN-15, SEN-16,
-SEN-17, SEN-4, SEN-5, SEN-6, SEN-7.
+Work order now that SEN-1 is merged: SEN-3, SEN-2, SEN-10, SEN-11, SEN-12, SEN-13,
+SEN-15, SEN-16, SEN-17, SEN-4, SEN-5, SEN-6, SEN-7.
 
 Old identifiers still resolve -- Linear redirects moved issues' URLs and keeps the old IDs
 searchable -- so `[GLA-18]` in commit messages and the GLA references inside D-031 remain
