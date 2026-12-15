@@ -40,6 +40,21 @@ workflow file itself. The first three of those were break-verified -- the gate w
 red, then restored byte-identical; the other three cannot be (a race on `main`, a pinned
 tag, a dropped credential) and D-033 says so rather than implying coverage.
 
+**The race on `main` then happened, on the first occasion it could.** Merging PR #5 and
+pushing a doc fix 79 seconds later put two runs on `main` at once:
+
+```
+49472341196  9a7984c  created 05:36:24  ended 05:38:21  -> success
+49472512267  79a1b0e  created 05:37:43  ended 05:39:51  -> success
+```
+
+The second started 38s before the first finished, and the first concluded **success**, not
+**cancelled** -- so `9a7984c` is verified by its own complete run. That is the behaviour
+`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` was added for, observed rather
+than argued. It is **not** break-verification: nothing watched it go the wrong way, and the
+PR-branch half (a superseded run *should* cancel) is still unobserved. D-033 is left as
+written (CONSTRAINTS #14); this is the current state, which is what this file is for.
+
 **PR #4 is merged** (GLA-18, merge commit `89cc940`, CI green on `main`): tests for
 `chaos/soak.py` and `chaos/flags.py`, plus the six defects they exposed. **156 passed** at
 that point. See D-031.
