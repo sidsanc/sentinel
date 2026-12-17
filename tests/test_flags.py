@@ -356,7 +356,7 @@ def test_the_flag_floor_is_injectable_like_the_soaks_ceilings_are() -> None:
     assert not any("did NOT load" in line for line in flags_mod.render(three, expected_floor=3))
 
 
-def test_invariant_a_live_flag_is_readable_state_not_a_read_failure() -> None:
+def test_a_live_flag_is_readable_state_not_a_read_failure() -> None:
     """A flag that is ON exits 0 here, deliberately.
 
     This exit code answers "could flag state be read?", not "is the baseline
@@ -364,6 +364,10 @@ def test_invariant_a_live_flag_is_readable_state_not_a_read_failure() -> None:
     flags` must not start failing then. Judging it against the quiet baseline is
     `chaos/soak.py`'s job, where it is a gate; this is a diagnostic. Without this
     test the distinction is a comment, and the next reader tightens it.
+
+    NOT named `test_invariant_*`: it asserts the ABSENCE of a condition, so there
+    is nothing to neutralise and it can never be watched going red. CONSTRAINTS
+    #5 reserves that prefix for tests that have been. Found by the explainer pass.
     """
     injected = [*_quiet_chart()[:-1], _flag("adFailure", variant="on", value=True)]
 
@@ -469,3 +473,46 @@ def test_json_output_is_the_only_thing_on_stdout(
     flags_mod.main(["--json"])
 
     assert capsys.readouterr().out.count("\n") == 1
+
+
+def test_invariant_duplicate_entries_cannot_clear_the_floor() -> None:
+    """Eighteen copies of one flag is one flag, not a chart. SEN-3 explainer pass.
+
+    Before `distinct_keys` the floor counted ENTRIES, so this payload exited 0 and
+    printed "Every flag is off; the demo is at its quiet baseline" -- confirmed by
+    running it. The count was right and the roster was one flag wide.
+    """
+    duplicated = [_flag("adFailure") for _ in range(flags_mod.EXPECTED_FLAG_FLOOR)]
+
+    assert flags_mod.distinct_keys(duplicated) == 1
+    assert flags_mod.exit_code_for(duplicated) == flags_mod.EXIT_UNREACHABLE
+    assert not any(
+        "the demo is at its quiet baseline" in line for line in flags_mod.render(duplicated)
+    )
+
+
+def test_invariant_keyless_entries_cannot_clear_the_floor() -> None:
+    """Eighteen anonymous entries is not eighteen flags either.
+
+    They collapse onto NO_KEY_PLACEHOLDER and count as one between them, which is
+    the useful direction: a payload of entries flagd would not name cannot reach
+    the floor. Also exited 0 with the quiet sentence before `distinct_keys`.
+    """
+    anonymous: list[dict[str, Any]] = [
+        {"variant": "off", "value": False} for _ in range(flags_mod.EXPECTED_FLAG_FLOOR)
+    ]
+
+    assert flags_mod.distinct_keys(anonymous) == 1
+    assert flags_mod.exit_code_for(anonymous) == flags_mod.EXIT_UNREACHABLE
+    assert not any(
+        "the demo is at its quiet baseline" in line for line in flags_mod.render(anonymous)
+    )
+
+
+def test_the_floor_counts_distinct_flags_not_entries() -> None:
+    """The contrast case: eighteen DIFFERENT flags, all off, really is a baseline."""
+    chart = _quiet_chart()
+
+    assert flags_mod.distinct_keys(chart) == flags_mod.EXPECTED_FLAG_FLOOR
+    assert flags_mod.exit_code_for(chart) == flags_mod.EXIT_OK
+    assert any("the demo is at its quiet baseline" in line for line in flags_mod.render(chart))

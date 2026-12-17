@@ -44,26 +44,35 @@ CONSTRAINTS #2: do not copy flag names from the docs page. Ask the running syste
 (`POST /ofrep/v1/evaluate/flags`, every flag in one call) and **cannot write**. Non-`off`
 flags are printed first, because a non-`off` flag *is* a live injected fault.
 
-It distinguishes three states that are easy to conflate, and only the first is
+It distinguishes five states that are easy to conflate, and only the first is
 scoreable (**D-031**):
+
+Rows are in precedence order: the first one that matches sets the exit code.
 
 | State | Exit | Meaning |
 |---|---|---|
-| all eighteen `off` | 0 | the quiet baseline |
-| fewer than eighteen | 2 | the ConfigMap loaded PARTIALLY; the absent flags are unknown, not off |
+| at least eighteen distinct flags, all `off` | 0 | the quiet baseline |
+| no `flags` key, or an entry that is not an object | 2 | flagd answered something we do not understand |
 | zero flags | 2 | the ConfigMap did not load at all; there is no ground truth to read |
-| no `flags` key | 2 | flagd answered something we do not understand |
-| any flag not `off` | 0 | readable, and **not** a quiet baseline -- see below |
+| fewer than eighteen **distinct** flags | 2 | the ConfigMap loaded PARTIALLY; the absent flags are unknown, not off |
+| any flag not `off`, on an otherwise full roster | 0 | readable, and **not** a quiet baseline -- see below |
 
 Chart 0.42.6 defines eighteen flags, so an empty list is not a quiet demo -- it is an
-unreadable one. `make flags` used to print *"Every flag is off; the demo is at its quiet
-baseline"* for all three, and exit 0.
+unreadable one. `make flags` once printed *"Every flag is off; the demo is at its quiet
+baseline"* and exited 0 for **every** unscoreable row above, not just the first. GLA-18 took
+the two malformed cases off that list; SEN-3 took the short one.
 
 The short-list row is the subtle one (**SEN-3**): *"every flag is off"* is **true** of a
 three-flag answer from an eighteen-flag chart, and reassuring, and wrong. The fifteen that
 did not load are not off, they are unknown, and one of them is `adFailure`. The count is
 checked against a floor, not an equality -- a chart bump that adds flags is not a broken
 install.
+
+It counts **distinct keys**, not entries: eighteen copies of one flag, and eighteen entries
+with no `key` at all, both cleared an entry-count floor and printed the all-clear sentence
+until SEN-3's explainer pass ran them. What it still does **not** do is check the roster
+against the eighteen recorded names, so a chart bump that *renames* a flag keeps the count
+and loses the ground truth. That gap is **SEN-18**, and it is named here rather than implied.
 
 The last row is deliberate. This exit code answers *"could flag state be read?"*, not
 *"is the baseline quiet?"* — during an injection a live flag is the **correct** state and

@@ -25,8 +25,12 @@ What it watches, and why each one is here rather than being assumed:
   flag state     nothing may be injected. Flag state IS the fault ground truth
                  (D-030), and this file's first line promises "nothing
                  injected" -- which it did not check until SEN-3. A soak against
-                 a cluster with a live `adFailure` flag PASSED, because none of
-                 the six signals above touch the ad path.
+                 a cluster with a live `adFailure` flag WOULD HAVE PASSED,
+                 because none of the six signals above touch the ad path. Said
+                 as a counterfactual, not as history: no such soak was ever run.
+                 The inference is from the code -- the old predicate had no flag
+                 term at all, and an injection predating the soak leaves both
+                 restart counters flat.
 
 Exit 0 only if every tick returned SUCCESSFUL. Anything else is exit 1: this is
 a gate, not a report.
@@ -35,7 +39,7 @@ All SEVEN gate (SEN-1 widened the first six; SEN-3 added flag state). Each one
 can fail the run on its own, and every gating condition below was break-verified
 against a named test -- neutralised one at a time, the named test watched to go
 red, this file restored and confirmed byte-identical. D-032 lists SEN-1's eleven;
-D-034 lists SEN-3's three. Three deliberate limits:
+D-034 lists SEN-3's, in this file and in flags.py. Three deliberate limits:
 
   * opensearch RSS gates on HEADROOM (max reading under 90% of the limit), not
     on the slope. The slope's `Mi/tick` divides by surviving readings rather
@@ -405,9 +409,10 @@ class FlagState:
 
     Flag state IS the fault ground truth (D-030), and this file's first docstring
     line promises "with nothing injected". Until SEN-3 it never looked: a soak
-    against a cluster with a live `adFailure` flag PASSED, because the probe hits
-    `/` and the canary path, not the ad path. Nothing in the six watched signals
-    would have moved.
+    against a cluster with a live `adFailure` flag WOULD HAVE PASSED, because the
+    probe hits `/` and the canary path, not the ad path. Nothing in the six
+    watched signals would have moved. Counterfactual, not history -- see the
+    module docstring.
 
     `error` set means flag state could not be read at all. That FAILS the gate --
     an unreadable ground truth is not a quiet one, which is D-031's rule applied
@@ -445,6 +450,17 @@ class FlagState:
             return cls.unreadable(f"'total' was {type(total).__name__}, expected an int")
         if not isinstance(floor, int) or isinstance(floor, bool):
             return cls.unreadable(f"'expected_floor' was {type(floor).__name__}, expected an int")
+        # A floor of 0 or less cannot gate anything: `total < floor` is then false
+        # for every total, including zero. That turns "flagd returned nothing"
+        # into a PASS -- the state flags.py calls the most dangerous output it can
+        # produce, reachable through the envelope rather than through flagd. The
+        # type check above is not enough; trusting the envelope's VALUES is the
+        # same mistake as trusting its shape, one step in. Found by SEN-3's
+        # explainer pass.
+        if floor <= 0:
+            return cls.unreadable(f"'expected_floor' was {floor}, which cannot gate anything")
+        if total < 0:
+            return cls.unreadable(f"'total' was {total}, and a negative flag count is not a count")
         if not isinstance(active, list) or any(not isinstance(k, str) for k in active):
             return cls.unreadable("'active' was not a list of flag names")
         return cls(total=total, active=tuple(active), expected_floor=floor)
@@ -460,8 +476,14 @@ def read_flag_state(python: str, script: str, *, timeout: float = 90.0) -> FlagS
     reader here already shells out to kubectl, so this is the shape the file
     already has.
 
-    A non-zero exit with unparseable stdout is UNREADABLE, never quiet: that is
-    the port-forward failing, the ConfigMap missing, or flagd answering nonsense.
+    EMPTY stdout is where the exit code and the last stderr line are attached,
+    because that is how flags.py reports a dead port-forward or a missing
+    ConfigMap -- diagnostics go to stderr, so stdout is empty. Stdout that is
+    non-empty but unparseable falls through to `from_json`, which reports the
+    parse failure and drops the exit code; the verdict is still UNREADABLE, never
+    quiet, but the diagnosis is thinner. Said precisely because the earlier
+    wording here claimed the unparseable case carried the exit code, and it does
+    not. Found by SEN-3's explainer pass.
     """
     try:
         done = subprocess.run(  # noqa: S603 - fixed argv, no shell, caller resolves the path
@@ -683,8 +705,9 @@ def evaluate_gate(
     # 7. Flag state: is anything actually injected? This file's FIRST docstring
     #    line is "with nothing injected, does the rig stay quiet?" and until
     #    SEN-3 nothing here read flag state at all. A soak against a cluster with
-    #    a live `adFailure` flag passed, because none of the six signals above
-    #    touch the ad path -- the probe hits `/` and the canary path.
+    #    a live `adFailure` flag would have passed, because none of the six
+    #    signals above touch the ad path -- the probe hits `/` and the canary
+    #    path. Counterfactual: no such soak was run.
     failures += flag_failures(flags)
 
     return GateVerdict(not failures, tuple(failures))

@@ -331,8 +331,9 @@ def test_invariant_the_gate_certifies_all_six_signals_it_claims_to_watch() -> No
 
     assert verdict.passed is False
     assert soak.summarise(alarming, _quiet_flags()) is False
-    # Not merely "it failed" -- it must fail for each of the four reasons, or a
-    # single over-broad condition could masquerade as four working ones.
+    # Not merely "it failed" -- it must fail for each of the five reasons below,
+    # or a single over-broad condition could masquerade as five working ones.
+    # (Said "four" until SEN-3's explainer pass counted the list underneath it.)
     assert verdict.signals() == [
         "/api/products",
         "flagd cpu",
@@ -343,8 +344,10 @@ def test_invariant_the_gate_certifies_all_six_signals_it_claims_to_watch() -> No
 
 
 # --------------------------------------------------------------------------
-# SEN-1: each of the six signals must be able to fail the gate ON ITS OWN.
+# SEN-1: each of these signals must be able to fail the gate ON ITS OWN.
 # One test per signal, each changing exactly one field from a passing tick.
+# The seventh signal, flag state, is not a Tick field and lives in the SEN-3
+# block at the bottom of this file.
 # --------------------------------------------------------------------------
 
 
@@ -737,13 +740,18 @@ def test_a_flag_count_above_the_floor_is_not_a_failure() -> None:
     assert soak.evaluate_gate(ticks, flags=_quiet_flags(total=20)).passed is True
 
 
-def test_invariant_evaluate_gate_has_no_default_flag_state() -> None:
+def test_evaluate_gate_has_no_default_flag_state() -> None:
     """`flags` is required, and that is a deliberate design decision.
 
     Any default would have to mean something and every candidate is wrong:
     "quiet" lets a forgotten call site certify a baseline it never checked.
     This is the signal whose absence was the entire bug, so the type checker is
     made to name every caller that has not decided.
+
+    NOT named `test_invariant_*`, deliberately: there is no condition in the file
+    to neutralise -- breaking it means ADDING a default. CONSTRAINTS #5 reserves
+    that prefix for tests that have been watched going red, so a test that cannot
+    go red must not carry it. Found by SEN-3's explainer pass.
     """
     with pytest.raises(TypeError, match="flags"):
         soak.evaluate_gate([_tick(1)])  # type: ignore[call-arg]
@@ -758,6 +766,10 @@ def test_invariant_evaluate_gate_has_no_default_flag_state() -> None:
         ('{"total": "18", "active": [], "expected_floor": 18}', "'total' was str"),
         ('{"total": true, "active": [], "expected_floor": 18}', "'total' was bool"),
         ('{"total": 18, "active": [], "expected_floor": "18"}', "'expected_floor' was str"),
+        ('{"total": 18, "active": [], "expected_floor": true}', "'expected_floor' was bool"),
+        ('{"total": 0, "active": [], "expected_floor": 0}', "was 0, which cannot gate anything"),
+        ('{"total": 5, "active": [], "expected_floor": -1}', "was -1, which cannot gate anything"),
+        ('{"total": -1, "active": [], "expected_floor": 18}', "a negative flag count"),
         ('{"total": 18, "active": "adFailure", "expected_floor": 18}', "not a list of flag names"),
         ('{"total": 18, "active": [1], "expected_floor": 18}', "not a list of flag names"),
     ],
@@ -768,6 +780,10 @@ def test_invariant_evaluate_gate_has_no_default_flag_state() -> None:
         "total_is_a_string",
         "total_is_a_bool",
         "floor_is_a_string",
+        "floor_is_a_bool",
+        "floor_of_zero_cannot_gate",
+        "floor_is_negative",
+        "total_is_negative",
         "active_is_a_string",
         "active_holds_a_non_string",
     ],
@@ -778,13 +794,22 @@ def test_invariant_a_malformed_flag_envelope_is_unreadable_not_quiet(
     """Every way of not understanding the answer lands on `error`, never on quiet.
 
     `total: true` is in here on purpose: `isinstance(True, int)` is True in
-    Python, so a bool would otherwise pass the type check and compare as 1.
+    Python, so a bool would otherwise pass the type check and compare as 1. So is
+    `expected_floor: 0` -- a floor of zero type-checks and then gates nothing,
+    because `total < 0` is false for every total INCLUDING zero, which turns
+    "flagd returned nothing" into a PASS. Found by SEN-3's explainer pass.
     """
     state = soak.FlagState.from_json(payload)
 
     assert state.error is not None
     assert expected in state.error
-    assert soak.evaluate_gate([_tick(1)], flags=state).passed is False
+
+    verdict = soak.evaluate_gate([_tick(1)], flags=state)
+    assert verdict.passed is False
+    # The signal, not just `passed is False`: this file's own rule, stated in
+    # test_invariant_each_signal_fails_the_gate_on_its_own. Without it a
+    # malformed envelope failing for an unrelated reason would satisfy this.
+    assert verdict.signals() == ["flags"]
 
 
 def test_a_well_formed_flag_envelope_parses() -> None:
@@ -885,3 +910,99 @@ def test_summarise_names_flags_in_the_failure_headline(
     out = capsys.readouterr().out
     assert "QUIET-BASELINE GATE: FAIL on 1 signal(s): flags" in out
     assert "adFailure, cartFailure" in out
+
+
+# ---------------------------------------------------------------------------
+# The wiring itself, found untested by SEN-3's explainer pass.
+#
+# `main` reading flag state at tick 0 (chaos/soak.py) and the hop from
+# `summarise`'s bool to the process exit code were both unexercised: the only
+# test touching `main` returned at argument validation, long before either. That
+# is the same shape as the original defect -- a promise living in a code path no
+# test runs -- one level up. SEN-12 owns the verdict-to-exit-code hop in general;
+# these pin the part SEN-3 added.
+# ---------------------------------------------------------------------------
+
+
+def _one_tick_stub(**overrides: Any) -> Any:
+    def _stub(_cluster: Any, index: int) -> Any:
+        return _tick(index, **overrides)
+
+    return _stub
+
+
+def _run_main(monkeypatch: pytest.MonkeyPatch, state: Any, **tick_overrides: Any) -> int:
+    """`main` with the cluster stubbed out, so only the flag wiring is under test."""
+    monkeypatch.setattr(soak.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(soak, "read_flag_state", lambda *_a, **_k: state)
+    monkeypatch.setattr(soak, "one_tick", _one_tick_stub(**tick_overrides))
+    monkeypatch.setattr(soak, "Cluster", lambda *_a, **_k: object())
+    return int(soak.main(["--ticks", "1", "--interval", "0"]))
+
+
+def test_invariant_main_fails_the_run_when_a_flag_is_live(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end through `main`: a live flag must reach the process exit code.
+
+    Every tick is a passing tick, so only flag state can account for exit 1.
+    Without this, `read_flag_state` could be replaced at the call site by a
+    hardcoded quiet `FlagState` and the whole suite would stay green -- which was
+    true until this test existed.
+    """
+    code = _run_main(
+        monkeypatch, soak.FlagState(total=18, active=("adFailure",), expected_floor=18)
+    )
+
+    assert code == soak.EXIT_GATE_FAILED
+    out = capsys.readouterr().out
+    assert "flags at tick 0: 18 read (floor 18), not off: adFailure" in out
+    assert "CANNOT certify a quiet baseline" in out
+
+
+def test_main_exits_zero_on_a_quiet_baseline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The contrast case. Without it, a `main` that always failed would look right."""
+    code = _run_main(monkeypatch, soak.FlagState(total=18, active=(), expected_floor=18))
+
+    assert code == soak.EXIT_OK
+
+
+def test_invariant_main_fails_the_run_when_flag_state_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No cluster must never certify a quiet baseline, all the way to exit code.
+
+    Also pins the tick-0 diagnosis line: "unreadable" without a reason is the
+    sort of gate failure people re-run rather than fix, and nothing asserted
+    either UNREADABLE print until the explainer pass pointed at them.
+    """
+    code = _run_main(monkeypatch, soak.FlagState.unreadable("port-forward to svc/flagd exited"))
+
+    assert code == soak.EXIT_GATE_FAILED
+    out = capsys.readouterr().out
+    assert "flags at tick 0: UNREADABLE -- port-forward to svc/flagd exited" in out
+    assert "!! UNREADABLE: port-forward to svc/flagd exited" in out  # the summary's own line
+    assert "QUIET-BASELINE GATE: FAIL on 1 signal(s): flags" in out
+
+
+def test_main_does_not_abort_before_sampling_on_bad_flag_state(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It warns and samples anyway, and the summary reports EVERY failing signal.
+
+    The Makefile comment claimed this aborted. It does not, and never did -- the
+    point is that stopping at tick 0 would hide a 503 on /api/products behind a
+    flag already known to be set. This test is what makes that a behaviour rather
+    than a comment.
+    """
+    code = _run_main(
+        monkeypatch,
+        soak.FlagState(total=18, active=("adFailure",), expected_floor=18),
+        api_status="503",
+    )
+
+    assert code == soak.EXIT_GATE_FAILED
+    out = capsys.readouterr().out
+    assert "ticks: 1" in out  # it really did sample
+    assert "/api/products" in out
+    assert "QUIET-BASELINE GATE: FAIL on 2 signal(s): /api/products, flags" in out

@@ -152,11 +152,17 @@ probe-check:
 flags:
 	python chaos/flags.py
 
-# The quiet-baseline gate (docs/PLAN.md M1). Exit 0 only if all SEVEN watched signals
-# are quiet on every tick -- not just the oracle verdict, which is all this comment
-# used to claim (SEN-1 widened the gate, SEN-3 added flag state). It reads flag state
-# first, at tick 0, and refuses to sample for 35 minutes against a cluster with
-# something already injected.
+# The quiet-baseline gate (docs/PLAN.md M1). Exit 0 only if all SEVEN watched
+# signals are quiet -- not just the oracle verdict, which is all this comment used
+# to claim (SEN-1 widened the gate, SEN-3 added flag state). Six are checked on
+# every tick; flag state is read ONCE, at tick 0, so the seventh certifies
+# "nothing was injected at the start".
+#
+# It does NOT abort when flag state is bad. It prints the warning at tick 0 and
+# samples anyway, so the summary can report every failing signal instead of
+# hiding a 503 behind a flag already known to be set. Ctrl-C is yours to press.
+# (An earlier version of this comment claimed it "refuses to sample". It does
+# not, and never did -- caught by SEN-3's explainer pass.)
 # Do not set an SLO threshold or measure a recovery deadline until this passes:
 # a single green probe-check shows one moment, not a quiet rig.
 soak:
