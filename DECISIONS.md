@@ -22,6 +22,245 @@ Format:
 
 ---
 
+## D-034 — The quiet-baseline gate finally reads the thing it calls ground truth
+
+**Decided by:** Claude Opus 5 (Claude Code), closing SEN-3
+**Date:** 2026-12-17
+**Verified by:** **VERIFIED BY RUNNING.** `make check-docker` green: `ruff check` and
+`ruff format --check` clean, `mypy --strict src chaos` → *Success: no issues found in 14
+source files*, full suite in the container → **223 passed** (up from 181). **Thirteen**
+gating conditions break-verified against a named test across two rounds, every file restored
+byte-identical by SHA-256. **Then demonstrated against a live k3d cluster** on
+2026-12-17 — see *Demonstrated against a live cluster* below, which is the one thing this
+entry originally said it could not claim.
+**Status:** active
+
+### What was wrong
+
+`chaos/soak.py`'s first docstring line is *"with **nothing injected**, does the rig stay
+quiet?"* It never read flag state. Flag state **is** the fault ground truth (D-030).
+
+A soak against a cluster with a live `adFailure` flag **would have passed**, and would then
+have been used to set the SLO thresholds every later measurement is scored against. None of
+the six signals SEN-1 widened the gate to watch touch the ad path — the probe hits `/` and
+the canary path. `chaos/flags.py` existed and did exactly the read needed; the soak did not
+call it.
+
+**Said as a counterfactual, not as history.** No soak was ever run against an injected
+cluster; the only one on record (`BUILD_LOG` 2026-11-23, 35 ticks) ran on the fresh all-off
+install. The inference is from the code — the old predicate had no flag term at all, and an
+injection predating the soak leaves both restart counters flat — and it is sound, but
+CONSTRAINTS #1 cuts both ways and "passed" in the past tense is a claim about a run. This
+entry said "passed" in three code sites and here until the explainer pass caught it.
+
+**That counterfactual is now history, and the paragraph above is left as written.** Run C
+below *is* a soak against an injected cluster with the flag term removed, and it passed. The
+paragraph stays because it was honest when written and because what it was guarding against
+— "passed" in the past tense about a run nobody made — is the habit this file exists to
+break. It is now true in the past tense, and the evidence is named.
+
+The second half is subtler and is the part worth recording. `flags.py` already refused to
+call **zero** flags a quiet baseline. It happily called **three** one. Every flag that loaded
+really was `off`, so the reassuring sentence was *true of what was read* and silent about the
+fifteen that were not — one of which is `adFailure`. "Every flag I can see is off" is not the
+claim "every flag is off", and only one of those two is scoreable.
+
+That mattered doubly because `BUILD_LOG`'s own evidence — *"`make flags` on the fresh
+install: 18 flags, all off"* — is indistinguishable in output from a partial load.
+
+### What changed
+
+Seven signals gate now, not six.
+
+| Where | Condition |
+|---|---|
+| `soak.py` | any flag not `off` fails the gate: something **is** injected |
+| `soak.py` | fewer flags than the chart's floor fails it: the absent ones are unknown, not off |
+| `soak.py` | flag state that cannot be read fails it — D-031's rule reaching its last exempt signal |
+| `flags.py` | the exit code compares against a **floor**, not against emptiness |
+| `flags.py` | the quiet-baseline sentence is unreachable on a partial answer |
+
+`evaluate_gate` takes `flags` as a **required** keyword argument, with no default. Every
+candidate default is wrong: `"quiet"` lets a forgotten call site certify a baseline it never
+checked, which is precisely the bug being fixed. Required means `mypy --strict` names every
+caller that has not decided, and it is why eighteen existing call sites in `tests/test_soak.py`
+now state what they assume.
+
+### How the two files talk, and why that shape
+
+`soak.py` reads flag state by running `python chaos/flags.py --json` as a subprocess, at tick
+0, once.
+
+* **Not an import.** `chaos/` is deliberately not a package.
+* **Not a reimplementation.** `flags.py` owns the port-forward, the OFREP contract, the
+  chart's flag floor and the active/off rule. One copy of each.
+* **The envelope carries the floor and the active/off verdict already decided.** A reader
+  holding its own copy of "18" could drift from this one with neither side obviously wrong,
+  and a reader re-deriving *active* would rewrite `partition_flags`' rule — that an
+  **unreadable variant counts as ACTIVE** — as `variant == "on"`, silently inverting it.
+  `flag_failures` is likewise a function rather than an inline block, because `main` needs
+  the same verdict at tick 0 to warn, and two copies of "what counts as injected" is the same
+  mistake one scope smaller.
+
+### Break-verification
+
+Six conditions, each neutralised alone, the **named** test watched to go red, both files
+restored and confirmed byte-identical by SHA-256:
+
+| Condition neutralised | Named test that went red |
+|---|---|
+| `if flags.error is not None:` | `test_invariant_unreadable_flag_state_fails_the_gate` |
+| `if flags.active:` | `test_invariant_a_live_flag_fails_the_quiet_baseline_gate` |
+| `if flags.total < flags.expected_floor:` | `test_invariant_a_short_flag_list_fails_the_gate` |
+| `failures += flag_failures(flags)` *(the original bug, restored)* | `test_invariant_a_live_flag_fails_the_quiet_baseline_gate` |
+| `flags.py`'s floor in `exit_code_for` | `test_invariant_a_short_flag_list_does_not_exit_zero` |
+| `flags.py`'s suppression of the quiet sentence | `test_invariant_a_short_flag_list_is_not_called_the_quiet_baseline` |
+
+Round two, after the explainer pass, same discipline:
+
+| Condition neutralised | Named test that went red |
+|---|---|
+| `if floor <= 0:` in `from_json` | `test_invariant_a_malformed_flag_envelope_is_unreadable_not_quiet` |
+| `if total < 0:` in `from_json` | `test_invariant_a_malformed_flag_envelope_is_unreadable_not_quiet` |
+| `distinct_keys` in `exit_code_for` | `test_invariant_duplicate_entries_cannot_clear_the_floor` |
+| `distinct_keys` in `render` | `test_invariant_keyless_entries_cannot_clear_the_floor` |
+| `read_flag_state` being called by `main` **at all** | `test_invariant_main_fails_the_run_when_a_flag_is_live` |
+| the tick-0 warning | `test_invariant_main_fails_the_run_when_a_flag_is_live` |
+| `summarise`'s UNREADABLE diagnosis line | `test_invariant_main_fails_the_run_when_flag_state_is_unreadable` |
+
+**The harness proved it could see green first.** Before any break it ran all six named tests
+unmodified and required exit 0 from each. SEN-1's harness reported eight conditions
+unenforced because its matcher was broken; a matcher broken the other way produces six
+confident rows having verified nothing, and nothing in the output distinguishes that from
+this. Step 1 is the only thing that does.
+
+### Corrected before merge, after the rule-11 explainer pass
+
+An explore agent that did not write the feature walked the diff and found fourteen things.
+This entry was written before that pass and is corrected here rather than superseded, because
+it has never been on `main` and nothing has inherited it; D-032 was corrected the same way for
+the same reason. Everything below was confirmed by running before being changed.
+
+**Two bugs, both of the exact class this entry is about — a gate reporting quiet.**
+
+* `expected_floor` was type-checked and not range-checked. `{"total": 0, "active": [],
+  "expected_floor": 0}` parsed clean and **passed the gate**: `total < floor` is false for
+  every total when the floor is zero, including zero. That is literally "flagd returned
+  nothing, and the gate certified a quiet baseline" — the state `flags.py` calls the most
+  dangerous output it can produce — reachable through the envelope rather than through flagd.
+  `from_json`'s own docstring argues that trusting the envelope's *shape* turns "I did not
+  understand" into "the answer was empty"; trusting its *values* is the same argument one step
+  in. Now `floor <= 0` and `total < 0` are both unreadable.
+* **The floor counted entries, not distinct flags.** Eighteen copies of one flag cleared an
+  eighteen-flag floor, and so did eighteen entries with no `key` at all — both verified to
+  exit 0 *and* print "Every flag is off; the demo is at its quiet baseline". Now
+  `distinct_keys`, and keyless entries collapse onto one placeholder, which is the useful
+  direction.
+
+**Three claims the code did not support.** The `Makefile` comment said the gate "refuses to
+sample for 35 minutes against a cluster with something already injected" — it does not and
+never did, and `soak.py` and this entry both already said so; the same comment said all seven
+signals are checked "on every tick" when the seventh is read once. `read_flag_state`'s
+docstring promised the exit code and stderr were attached on *unparseable* stdout when the
+code only does that on *empty* stdout. All three are fixed, and the Makefile now records what
+it used to claim.
+
+**Coverage gaps, now closed.** Nothing tested that `main` reads flag state at all — replacing
+the call with a hardcoded quiet `FlagState` left all 212 tests green, which is the original
+defect's own shape one level up. Nothing asserted either UNREADABLE diagnosis line. The
+`isinstance(floor, bool)` guard had no test while its `total` twin did. All are now
+break-verified, and `main`'s wiring most of all.
+
+**Two tests gave up the `test_invariant_` prefix.** `..._evaluate_gate_has_no_default_flag_state`
+asserts a `TypeError` from Python's own argument binding, and
+`..._a_live_flag_is_readable_state_not_a_read_failure` asserts the *absence* of a condition.
+Neither can be watched going red — breaking the first means *adding* a default — and
+CONSTRAINTS #5 reserves that prefix for tests that have been.
+
+**One gap left open and ticketed: SEN-18.** The floor counts distinct keys and never checks
+the roster against the eighteen recorded names, so a chart bump that *renames* a flag keeps
+the count and loses the ground truth. That is this entry's own failure mode one level up, and
+folding a roster check in here would have needed the names moved out of `OPEN_QUESTIONS.md`
+into code. `flags.py` and `chaos/README.md` now say in prose that nothing reads them.
+
+### Demonstrated against a live cluster
+
+2026-12-17, `k3d-sentinel`, chart 0.42.6, 29/29 pods Running. SEN-3's "done when" asks that an
+injected flag make the soak refuse to certify a quiet baseline, **demonstrated**. Four runs,
+3 ticks x 10s each (the shipped default is 35 x 60s; the gate predicate is the same code):
+
+| Run | Cluster | `flag_failures` | Gate | Exit |
+|---|---|---|---|---|
+| A | quiet, 18 off | as shipped | **PASS** (3/3 SUCCESSFUL) | 0 |
+| B | `emitRawPii` **on** | as shipped | **FAIL on 1 signal: flags** | 1 |
+| C | `emitRawPii` **on** | neutralised to `return []` | **PASS** (3/3 SUCCESSFUL) | 0 |
+| D | restored, 18 off | as shipped | **PASS** (3/3 SUCCESSFUL) | 0 |
+
+A and D rule out a gate that always fails. C is the break-verification and the whole point:
+only the flag term was removed, every other signal was identical and green, and the same
+injected cluster was then **certified as a quiet baseline**. `chaos/soak.py` was restored
+byte-identical by SHA-256 (`46e14ef8...fcf0a4`).
+
+**`emitRawPii` was chosen because it breaks nothing.** `OPEN_QUESTIONS.md` records it as
+"**Not a failure** — controls PII emission". So in run B every other signal was genuinely
+healthy — `/api/products` 200 on 3/3, both restart counters flat, the oracle's own verdict
+3/3 SUCCESSFUL, printed by the gate as `(oracle verdict was 3/3 SUCCESSFUL)`. Nothing except
+the flag read could have caught it, which is the claim under test. A damaging flag would have
+tripped other signals too and proved less. `productCatalogFailure` was avoided for the reason
+`OPEN_QUESTIONS.md` already gives: its targeting maps both branches to `off`.
+
+**D-030 was re-confirmed in passing.** With the ConfigMap patched to `on` but before
+`rollout restart deploy/flagd`, OFREP still served all 18 as `off`. The edit alone does not
+propagate — measured again, 2026-12-17, not inherited.
+
+**What the demonstration used that the documented procedure does not.** `chaos/README.md`
+says `kubectl edit configmap flagd-config`, which needs a terminal editor. This used a JSON
+**merge** patch touching only `.data["demo.flagd.json"]`, which is also what keeps Helm's
+`app.kubernetes.io/managed-by` and `meta.helm.sh/release-name` on the object — confirmed
+present afterwards. `kubectl create configmap --dry-run` would have dropped them. The cluster
+was left byte-identical to how it was found, verified by SHA-256 of the ConfigMap value
+(`20a4c5d5...eb5061`); a first restore attempt matched semantically but lost the file's
+trailing newline, and was redone with the pristine bytes rather than called identical.
+
+**Still not demonstrated:** a *mid-soak* flip, which the next section explains is out of
+scope, and a full 35 x 60s run against an injected cluster, which exercises no code path the
+3-tick runs did not.
+
+### What this does NOT certify, stated rather than implied
+
+**Flag state is read once, at tick 0.** So the gate certifies "nothing was injected at the
+start", not "nothing was injected during". A mid-soak flip is not directly watched. It is not
+wide open either: D-030 requires a flagd **restart** to propagate a flip, and the restart
+signals gate on exactly that. Per-tick reads would each stand up a port-forward, and the
+injector that would flip anything is not written yet.
+
+**The soak does not abort on bad flag state.** It warns at tick 0 and samples anyway. Stopping
+there would report one failing signal and hide the rest, against this file's own rule that
+every reason is printed. The operator gets the warning at second three instead of minute
+thirty-five and can Ctrl-C.
+
+**A live flag still exits 0 from `make flags`.** That exit code answers "could flag state be
+read?", not "is the baseline quiet?" — during an injection a live flag is the *correct* state
+and the diagnostic must not start failing then. The quiet-baseline judgement is the soak's,
+where it is a gate. Pinned by
+`test_a_live_flag_is_readable_state_not_a_read_failure`, because without a test that
+distinction is a comment and the next reader tightens it.
+
+**The floor is pinned, not read from the cluster.** 18, from chart 0.42.6, verified in
+BUILD_LOG 2026-11-23 and recorded in `OPEN_QUESTIONS.md`. Reading it live from the same place
+that went wrong would agree with itself. SEN-2 owns the live read.
+
+### A stale fixture this exposed
+
+`test_all_flags_off_is_the_quiet_baseline_and_exits_zero` used **two** flags as its quiet
+baseline and went red on the first full run. The test was not wrong before — fixture size did
+not matter when only emptiness was checked — but it read as "two flags, both off, therefore
+quiet", which is the exact inference this entry exists to stop. It now passes
+`expected_floor=2` explicitly, and a new test asserts the same two flags are **not** a
+baseline against the real floor, so the explicit floor cannot be mistaken for a workaround.
+
+---
+
 ## D-033 — CI builds the image it was created to defend, and never cancels a `main` run
 
 **Decided by:** Claude Opus 5 (Claude Code), closing SEN-14

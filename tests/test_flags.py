@@ -85,14 +85,34 @@ def test_invariant_zero_flags_does_not_exit_zero() -> None:
 
 
 def test_all_flags_off_is_the_quiet_baseline_and_exits_zero() -> None:
-    """The contrast case: this one really is quiet, and must still say so."""
+    """The contrast case: this one really is quiet, and must still say so.
+
+    `expected_floor=2` is passed explicitly because this fixture is two flags,
+    not a chart. Before SEN-3 the fixture size did not matter and this test read
+    as "two flags, both off, therefore quiet" -- which is the very inference SEN-3
+    exists to stop. The floor is now part of the claim, so the test states it
+    rather than relying on a default that would make it pass for the wrong reason.
+    """
     off = [_flag("kafkaQueueProblems"), _flag("paymentFailure")]
 
-    lines = "\n".join(flags_mod.render(off))
+    lines = "\n".join(flags_mod.render(off, expected_floor=2))
 
     assert "the demo is at its quiet baseline" in lines
     assert "ZERO flags" not in lines
-    assert flags_mod.exit_code_for(off) == flags_mod.EXIT_OK
+    assert flags_mod.exit_code_for(off, expected_floor=2) == flags_mod.EXIT_OK
+
+
+def test_the_two_flag_fixture_is_not_a_baseline_against_the_real_floor() -> None:
+    """The other half of the test above, and the reason it had to change.
+
+    Two flags off out of an eighteen-flag chart is a partial load. Without this,
+    `expected_floor=2` above could be read as a workaround for a strict gate
+    rather than as a statement that the fixture is not a chart.
+    """
+    off = [_flag("kafkaQueueProblems"), _flag("paymentFailure")]
+
+    assert flags_mod.exit_code_for(off) == flags_mod.EXIT_UNREACHABLE
+    assert "the demo is at its quiet baseline" not in "\n".join(flags_mod.render(off))
 
 
 # --------------------------------------------------------------------------
@@ -275,3 +295,224 @@ def test_exit_codes_are_stable() -> None:
     assert flags_mod.EXIT_OK == 0
     assert flags_mod.EXIT_UNREACHABLE == 2
     assert flags_mod.EXIT_USAGE == 3
+
+
+# --------------------------------------------------------------------------
+# SEN-3: a SHORT flag list is not a quiet baseline either.
+#
+# Zero flags was already handled. The subtle case is three flags out of an
+# eighteen-flag chart: every flag that loaded IS off, so the reassuring sentence
+# is literally true of what was read, and says nothing about the fifteen that
+# did not load -- one of which is `adFailure`.
+# --------------------------------------------------------------------------
+
+
+def _quiet_chart() -> list[dict[str, Any]]:
+    """A full, all-off install: exactly what BUILD_LOG recorded on 2026-11-23."""
+    return [_flag(f"flag{i:02d}") for i in range(flags_mod.EXPECTED_FLAG_FLOOR)]
+
+
+def test_invariant_a_short_flag_list_does_not_exit_zero() -> None:
+    """Restore `return EXIT_OK if flags else EXIT_UNREACHABLE` and this fails."""
+    assert flags_mod.exit_code_for(_quiet_chart()[:3]) == flags_mod.EXIT_UNREACHABLE
+    assert flags_mod.exit_code_for(_quiet_chart()) == flags_mod.EXIT_OK
+
+
+def test_invariant_a_short_flag_list_is_not_called_the_quiet_baseline() -> None:
+    """The report must not print the all-clear sentence over a partial answer.
+
+    Asserting on the sentence rather than on a warning existing: the warning sits
+    above the roster, and the sentence is the line a human skims for.
+    """
+    lines = flags_mod.render(_quiet_chart()[:3])
+
+    assert not any("the demo is at its quiet baseline" in line for line in lines)
+    assert any("15 flag(s) did NOT load" in line for line in lines)
+    assert any("none OF THE 3 THAT LOADED" in line for line in lines)
+
+
+def test_a_full_chart_still_gets_the_quiet_baseline_sentence() -> None:
+    """The counterpart. Suppressing the sentence always would be the opposite lie."""
+    lines = flags_mod.render(_quiet_chart())
+
+    assert any("the demo is at its quiet baseline" in line for line in lines)
+    assert not any("did NOT load" in line for line in lines)
+
+
+def test_a_count_above_the_floor_is_not_a_failure() -> None:
+    """It is a FLOOR. A chart bump that adds flags is not a broken install."""
+    extra = [*_quiet_chart(), _flag("newFlagFromAChartBump")]
+
+    assert flags_mod.exit_code_for(extra) == flags_mod.EXIT_OK
+    assert not any("did NOT load" in line for line in flags_mod.render(extra))
+
+
+def test_the_flag_floor_is_injectable_like_the_soaks_ceilings_are() -> None:
+    """Pinned so a test can exercise the comparison without pinning the chart count."""
+    three = _quiet_chart()[:3]
+
+    assert flags_mod.exit_code_for(three, expected_floor=3) == flags_mod.EXIT_OK
+    assert flags_mod.exit_code_for(three, expected_floor=4) == flags_mod.EXIT_UNREACHABLE
+    assert not any("did NOT load" in line for line in flags_mod.render(three, expected_floor=3))
+
+
+def test_a_live_flag_is_readable_state_not_a_read_failure() -> None:
+    """A flag that is ON exits 0 here, deliberately.
+
+    This exit code answers "could flag state be read?", not "is the baseline
+    quiet?". During an injection a live flag is the CORRECT state and `make
+    flags` must not start failing then. Judging it against the quiet baseline is
+    `chaos/soak.py`'s job, where it is a gate; this is a diagnostic. Without this
+    test the distinction is a comment, and the next reader tightens it.
+
+    NOT named `test_invariant_*`: it asserts the ABSENCE of a condition, so there
+    is nothing to neutralise and it can never be watched going red. CONSTRAINTS
+    #5 reserves that prefix for tests that have been. Found by the explainer pass.
+    """
+    injected = [*_quiet_chart()[:-1], _flag("adFailure", variant="on", value=True)]
+
+    assert flags_mod.exit_code_for(injected) == flags_mod.EXIT_OK
+    assert any("live injected faults" in line for line in flags_mod.render(injected))
+
+
+# --------------------------------------------------------------------------
+# The --json envelope, which chaos/soak.py reads at tick 0.
+# --------------------------------------------------------------------------
+
+
+def _json_envelope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], payload: str
+) -> tuple[int, dict[str, Any]]:
+    monkeypatch.setattr(flags_mod.shutil, "which", lambda _name: "/usr/bin/kubectl")
+    monkeypatch.setattr(flags_mod, "_free_port", lambda: 18016)
+
+    class _Forward:
+        stderr = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float = 0.0) -> int:
+            return 0
+
+    monkeypatch.setattr(flags_mod.subprocess, "Popen", lambda *_a, **_k: _Forward())
+    monkeypatch.setattr(flags_mod.time, "sleep", lambda _s: None)
+    _serve(monkeypatch, payload)
+
+    code = flags_mod.main(["--json"])
+    out = capsys.readouterr().out
+    return code, json.loads(out)
+
+
+def test_json_envelope_carries_the_floor_so_no_reader_keeps_its_own_copy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The chart's flag count is defined once, here, and travels with the data.
+
+    A reader holding its own 18 could drift from this one without either side
+    being obviously wrong -- which is SEN-2's whole complaint, one file over.
+    """
+    code, envelope = _json_envelope(monkeypatch, capsys, json.dumps({"flags": _quiet_chart()}))
+
+    assert code == flags_mod.EXIT_OK
+    assert envelope == {"total": 18, "active": [], "expected_floor": 18}
+
+
+def test_json_envelope_decides_active_here_rather_than_shipping_the_rule(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A flag with NO variant is active, and the envelope must already say so.
+
+    `partition_flags` treats an unreadable variant as ACTIVE on purpose. A reader
+    re-deriving that from the raw list would write `variant == "on"` and silently
+    invert it, so the split is decided here and shipped as a verdict.
+    """
+    chart: list[dict[str, Any]] = [
+        *_quiet_chart()[:-2],
+        _flag("adFailure", variant="on", value=True),
+        {"key": "cartFailure", "value": True, "reason": "STATIC"},  # no variant at all
+    ]
+
+    code, envelope = _json_envelope(monkeypatch, capsys, json.dumps({"flags": chart}))
+
+    assert code == flags_mod.EXIT_OK
+    assert envelope["active"] == ["adFailure", "cartFailure"]
+    assert envelope["total"] == 18
+
+
+def test_json_output_is_the_only_thing_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The human report is suppressed, not interleaved: stdout has to parse.
+
+    `_json_envelope` would raise JSONDecodeError if the report leaked, but that
+    failure would read as a bug in the test rather than in the contract.
+    """
+    monkeypatch.setattr(flags_mod.shutil, "which", lambda _name: "/usr/bin/kubectl")
+    monkeypatch.setattr(flags_mod, "_free_port", lambda: 18016)
+
+    class _Forward:
+        stderr = None
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+        def wait(self, timeout: float = 0.0) -> int:
+            return 0
+
+    monkeypatch.setattr(flags_mod.subprocess, "Popen", lambda *_a, **_k: _Forward())
+    monkeypatch.setattr(flags_mod.time, "sleep", lambda _s: None)
+    _serve(monkeypatch, json.dumps({"flags": _quiet_chart()}))
+
+    flags_mod.main(["--json"])
+
+    assert capsys.readouterr().out.count("\n") == 1
+
+
+def test_invariant_duplicate_entries_cannot_clear_the_floor() -> None:
+    """Eighteen copies of one flag is one flag, not a chart. SEN-3 explainer pass.
+
+    Before `distinct_keys` the floor counted ENTRIES, so this payload exited 0 and
+    printed "Every flag is off; the demo is at its quiet baseline" -- confirmed by
+    running it. The count was right and the roster was one flag wide.
+    """
+    duplicated = [_flag("adFailure") for _ in range(flags_mod.EXPECTED_FLAG_FLOOR)]
+
+    assert flags_mod.distinct_keys(duplicated) == 1
+    assert flags_mod.exit_code_for(duplicated) == flags_mod.EXIT_UNREACHABLE
+    assert not any(
+        "the demo is at its quiet baseline" in line for line in flags_mod.render(duplicated)
+    )
+
+
+def test_invariant_keyless_entries_cannot_clear_the_floor() -> None:
+    """Eighteen anonymous entries is not eighteen flags either.
+
+    They collapse onto NO_KEY_PLACEHOLDER and count as one between them, which is
+    the useful direction: a payload of entries flagd would not name cannot reach
+    the floor. Also exited 0 with the quiet sentence before `distinct_keys`.
+    """
+    anonymous: list[dict[str, Any]] = [
+        {"variant": "off", "value": False} for _ in range(flags_mod.EXPECTED_FLAG_FLOOR)
+    ]
+
+    assert flags_mod.distinct_keys(anonymous) == 1
+    assert flags_mod.exit_code_for(anonymous) == flags_mod.EXIT_UNREACHABLE
+    assert not any(
+        "the demo is at its quiet baseline" in line for line in flags_mod.render(anonymous)
+    )
+
+
+def test_the_floor_counts_distinct_flags_not_entries() -> None:
+    """The contrast case: eighteen DIFFERENT flags, all off, really is a baseline."""
+    chart = _quiet_chart()
+
+    assert flags_mod.distinct_keys(chart) == flags_mod.EXPECTED_FLAG_FLOOR
+    assert flags_mod.exit_code_for(chart) == flags_mod.EXIT_OK
+    assert any("the demo is at its quiet baseline" in line for line in flags_mod.render(chart))

@@ -6,10 +6,44 @@ file is stale: fix it before doing anything else.
 
 ---
 
-**Last updated:** 2026-12-15 · by Claude Opus 5 (Claude Code), PR #6 and PR #5 both merged;
-the widened soak gate is on `main`
+**Last updated:** 2026-12-17 · by Claude Opus 5 (Claude Code), PR #7 open: the soak gate now
+reads flag state (SEN-3)
 
 ## Open right now
+
+**PR #7 is open and awaiting merge** (SEN-3, branch
+`sidsanc4998/sen-3-the-quiet-baseline-soak-never-checks-that`): the soak gate reads flag
+state. `soak.py`'s first docstring line promised "with nothing injected" and never looked;
+a soak against a cluster with a live `adFailure` flag would have passed, because none of the
+six signals SEN-1 gated on touch the ad path. Seven signals gate now. `ruff`,
+`mypy --strict` (14 files), **223 passed** (up from 181). **Thirteen** gating conditions
+break-verified across two rounds. See D-034.
+
+The rule-11 explainer pass on that PR found fourteen things, all addressed in a second
+commit on the branch. Two were bugs of the exact class the ticket is about: an
+`expected_floor` of 0 parsed clean and *passed the gate* with zero flags read, and the floor
+counted entries rather than distinct flags, so eighteen copies of one flag -- or eighteen
+entries with no key at all -- cleared an eighteen-flag floor and printed the all-clear
+sentence. Three comments claimed things the code did not do, one of them a `Makefile`
+comment I wrote in the same change saying the gate "refuses to sample" when it does not.
+And nothing tested that `main` read flag state at all: replacing that call with a hardcoded
+quiet value left all 212 tests green.
+
+Filed from that pass: **SEN-18** (the floor counts distinct keys and never checks the roster
+against the eighteen recorded names, so a chart bump that *renames* a flag keeps the count
+and loses the ground truth).
+
+**Demonstrated against a live cluster, 2026-12-17.** SEN-3's "done when" is met. On
+`k3d-sentinel` (29/29 pods Running), with `emitRawPii` flipped on and flagd restarted, the
+soak **refused**: `QUIET-BASELINE GATE: FAIL on 1 signal(s): flags`, exit 1, while every
+other signal was green and the oracle itself said 3/3 SUCCESSFUL. Neutralising the flag term
+and re-running against the same injected cluster **passed**, exit 0 — so the counterfactual
+D-034 argued from code is now measured. The quiet cluster passed before and after. Four runs
+in all; see *Demonstrated against a live cluster* in D-034 for the table and the caveats.
+
+`emitRawPii` was picked precisely because `OPEN_QUESTIONS.md` records it as **not a failure**:
+nothing else could have caught it. The cluster was restored and verified byte-identical by
+SHA-256, as was `chaos/soak.py`.
 
 **PR #5 is merged** (SEN-1, merge commit `9a7984c`, 2026-12-15): the soak gate now gates on
 all six watched signals, and an unreadable reading fails the gate rather than being treated
@@ -113,7 +147,7 @@ renumbered:
 |---|---|---|
 | GLA-15 | **SEN-1** | widen the soak gate -- Done, merged |
 | GLA-16 | **SEN-2** | the install "contract" is only a comment |
-| GLA-17 | **SEN-3** | soak never checks nothing is injected |
+| GLA-17 | **SEN-3** | soak never checks nothing is injected -- PR #7, open |
 | GLA-19 | **SEN-4** | stale numbers inside VERIFIED-BY claims |
 | GLA-20 | **SEN-5** | codify the PR format in CLAUDE.md |
 | GLA-21 | **SEN-6** | trend Mi/tick divides by the wrong denominator |
@@ -139,8 +173,8 @@ one closed `--reason completed` went to Done instead. All six were restored to B
 same session. Deleting the stale Linear attachment does not help if the GitHub issue is
 closed first -- unlink before closing, or expect the status to follow.
 
-Work order now that SEN-1 is merged: SEN-3, SEN-2, SEN-10, SEN-11, SEN-12, SEN-13,
-SEN-15, SEN-16, SEN-17, SEN-4, SEN-5, SEN-6, SEN-7.
+Work order after SEN-3: SEN-2, SEN-10, SEN-11, SEN-12, SEN-13, SEN-15, SEN-16, SEN-17,
+SEN-18, SEN-4, SEN-5, SEN-6, SEN-7.
 
 Old identifiers still resolve -- Linear redirects moved issues' URLs and keeps the old IDs
 searchable -- so `[GLA-18]` in commit messages and the GLA references inside D-031 remain
