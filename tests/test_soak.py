@@ -39,6 +39,18 @@ sys.modules["chaos_soak"] = soak
 _spec.loader.exec_module(soak)
 
 
+def _quiet_flags(**overrides: Any) -> Any:
+    """Flag state saying the whole chart loaded and nothing is injected.
+
+    Every pre-SEN-3 test asserts about a soak whose flag state was never read.
+    They now have to say what they assume, because `evaluate_gate` takes `flags`
+    with no default -- which is the point of it having no default.
+    """
+    fields: dict[str, Any] = {"total": 18, "active": (), "expected_floor": 18}
+    fields.update(overrides)
+    return soak.FlagState(**fields)
+
+
 def _tick(index: int = 1, **overrides: Any) -> Any:
     """A Tick that would pass the gate, with named fields overridden."""
     fields: dict[str, Any] = {
@@ -248,7 +260,7 @@ def test_mi_used_to_drop_gibibytes_silently() -> None:
 
 
 def test_gate_passes_a_fully_quiet_soak() -> None:
-    assert soak.summarise([_tick(i) for i in range(1, 6)]) is True
+    assert soak.summarise([_tick(i) for i in range(1, 6)], _quiet_flags()) is True
 
 
 def test_gate_fails_on_a_single_inconclusive() -> None:
@@ -259,28 +271,28 @@ def test_gate_fails_on_a_single_inconclusive() -> None:
     """
     ticks = [_tick(1), _tick(2, verdict="INCONCLUSIVE"), _tick(3)]
 
-    assert soak.summarise(ticks) is False
+    assert soak.summarise(ticks, _quiet_flags()) is False
 
 
 def test_gate_fails_on_a_single_failed() -> None:
-    assert soak.summarise([_tick(1), _tick(2, verdict="FAILED")]) is False
+    assert soak.summarise([_tick(1), _tick(2, verdict="FAILED")], _quiet_flags()) is False
 
 
 def test_gate_fails_when_a_verdict_could_not_be_parsed() -> None:
     """PARSE_FAIL is not SUCCESSFUL, so it must not pass."""
-    assert soak.summarise([_tick(1, verdict="PARSE_FAIL")]) is False
+    assert soak.summarise([_tick(1, verdict="PARSE_FAIL")], _quiet_flags()) is False
 
 
 def test_invariant_gate_fails_if_the_lb_ever_left_loopback() -> None:
     """It silently bound 0.0.0.0 once; that is the whole reason this is gated."""
     ticks = [_tick(1), _tick(2, binding="0.0.0.0:18080"), _tick(3)]
 
-    assert soak.summarise(ticks) is False
+    assert soak.summarise(ticks, _quiet_flags()) is False
 
 
 def test_gate_fails_when_the_binding_could_not_be_read() -> None:
     """ "?" is not loopback. An unreadable binding must not certify loopback."""
-    assert soak.summarise([_tick(1, binding=soak.MISSING)]) is False
+    assert soak.summarise([_tick(1, binding=soak.MISSING)], _quiet_flags()) is False
 
 
 # --------------------------------------------------------------------------
@@ -315,10 +327,10 @@ def test_invariant_the_gate_certifies_all_six_signals_it_claims_to_watch() -> No
         ),
     ]
 
-    verdict = soak.evaluate_gate(alarming)
+    verdict = soak.evaluate_gate(alarming, flags=_quiet_flags())
 
     assert verdict.passed is False
-    assert soak.summarise(alarming) is False
+    assert soak.summarise(alarming, _quiet_flags()) is False
     # Not merely "it failed" -- it must fail for each of the four reasons, or a
     # single over-broad condition could masquerade as four working ones.
     assert verdict.signals() == [
@@ -338,7 +350,7 @@ def test_invariant_the_gate_certifies_all_six_signals_it_claims_to_watch() -> No
 
 def test_a_clean_soak_passes_and_names_no_failing_signal() -> None:
     """The contrast case. Without it, a gate that always fails looks perfect."""
-    verdict = soak.evaluate_gate([_tick(i) for i in range(1, 6)])
+    verdict = soak.evaluate_gate([_tick(i) for i in range(1, 6)], flags=_quiet_flags())
 
     assert verdict.passed is True
     assert verdict.failures == ()
@@ -365,7 +377,7 @@ def test_invariant_each_signal_fails_the_gate_on_its_own(
     """
     ticks = [_tick(1), _tick(2, **overrides), _tick(3)]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
 
     assert verdict.passed is False
     assert verdict.signals() == [signal]
@@ -383,7 +395,7 @@ def test_invariant_a_restart_climb_fails_the_gate(signal: str, overrides: dict[s
     """Sixth signal. A climb, because the docstring says "mid-trial"."""
     ticks = [_tick(1), _tick(2, **overrides)]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
 
     assert verdict.passed is False
     assert verdict.signals() == [signal]
@@ -399,7 +411,7 @@ def test_restarts_that_predate_the_soak_do_not_fail_it() -> None:
     """
     ticks = [_tick(i, opensearch_restarts="5", namespace_restarts=5) for i in range(1, 4)]
 
-    assert soak.evaluate_gate(ticks).passed is True
+    assert soak.evaluate_gate(ticks, flags=_quiet_flags()).passed is True
 
 
 @pytest.mark.parametrize("marker", ["?", "?multi"], ids=["missing", "ambiguous"])
@@ -423,7 +435,7 @@ def test_invariant_an_unreadable_gating_signal_fails_the_gate(
     """
     ticks = [_tick(1), _tick(2, **{field: marker})]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
 
     assert verdict.passed is False, f"{marker!r} in {field} did not fail the gate"
     assert signal in verdict.signals()
@@ -439,7 +451,7 @@ def test_invariant_namespace_restarts_minus_one_is_unreadable_not_a_count() -> N
     """
     ticks = [_tick(1), _tick(2, namespace_restarts=-1)]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
 
     assert verdict.passed is False
     assert verdict.signals() == ["namespace restarts"]
@@ -448,7 +460,7 @@ def test_invariant_namespace_restarts_minus_one_is_unreadable_not_a_count() -> N
 
 def test_an_empty_soak_is_not_a_pass() -> None:
     """`all([])` is True, so an empty tick list used to satisfy the old predicate."""
-    verdict = soak.evaluate_gate([])
+    verdict = soak.evaluate_gate([], flags=_quiet_flags())
 
     assert verdict.passed is False
     assert verdict.signals() == ["ticks"]
@@ -462,15 +474,15 @@ def test_node_cpu_and_flagd_mem_are_reported_but_do_not_gate() -> None:
     """
     ticks = [_tick(1), _tick(2, node_cpu="?multi", flagd_mem="?")]
 
-    assert soak.evaluate_gate(ticks).passed is True
+    assert soak.evaluate_gate(ticks, flags=_quiet_flags()).passed is True
 
 
 def test_the_flagd_cpu_ceiling_is_a_parameter_not_a_hardcoded_constant() -> None:
     """SEN-2 will read the live limit. The gate must already accept it."""
     ticks = [_tick(1, flagd_cpu="300m")]
 
-    assert soak.evaluate_gate(ticks, flagd_cpu_limit_m=500).passed is True
-    assert soak.evaluate_gate(ticks, flagd_cpu_limit_m=250).passed is False
+    assert soak.evaluate_gate(ticks, flagd_cpu_limit_m=500, flags=_quiet_flags()).passed is True
+    assert soak.evaluate_gate(ticks, flagd_cpu_limit_m=250, flags=_quiet_flags()).passed is False
 
 
 def test_cpu_bare_number_is_cores_not_millicores() -> None:
@@ -515,7 +527,7 @@ def test_invariant_unreadable_node_cpu_is_announced_not_dropped(
     """
     ticks = [_tick(1), _tick(2, node_cpu=soak.AMBIGUOUS), _tick(3, node_cpu=soak.MISSING)]
 
-    soak.summarise(ticks)
+    soak.summarise(ticks, _quiet_flags())
     out = capsys.readouterr().out
 
     assert "unreadable on some ticks" in out, "the unreadable node readings vanished silently"
@@ -528,7 +540,7 @@ def test_an_entirely_unreadable_node_cpu_series_says_so(
 ) -> None:
     ticks = [_tick(i, node_cpu=soak.AMBIGUOUS) for i in range(1, 4)]
 
-    soak.summarise(ticks)
+    soak.summarise(ticks, _quiet_flags())
     out = capsys.readouterr().out
 
     assert "NO usable node CPU reading" in out
@@ -586,7 +598,7 @@ def test_invariant_a_falling_restart_count_is_not_reported_as_a_climb() -> None:
         _tick(3, namespace_restarts=0),
     ]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
     detail = verdict.failures[0].detail
 
     assert verdict.passed is False
@@ -610,7 +622,7 @@ def test_invariant_cpu_accepts_the_decimal_quantities_kubernetes_allows() -> Non
 
     # And a live limit expressed as a decimal must gate, not fail as unreadable.
     ticks = [_tick(1, flagd_cpu="0.5")]
-    verdict = soak.evaluate_gate(ticks, flagd_cpu_limit_m=1000)
+    verdict = soak.evaluate_gate(ticks, flagd_cpu_limit_m=1000, flags=_quiet_flags())
     assert verdict.passed is True, "a readable 0.5-core reading was treated as unreadable"
 
 
@@ -618,7 +630,7 @@ def test_invariant_an_unreadable_restart_count_fails_the_gate() -> None:
     """One of the two gating conditions D-032's first break table did not cover."""
     ticks = [_tick(1), _tick(2, opensearch_restarts=soak.MISSING)]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
 
     assert verdict.passed is False
     assert verdict.signals() == ["opensearch restarts"]
@@ -629,7 +641,7 @@ def test_invariant_an_unreadable_opensearch_reading_fails_the_gate() -> None:
     """The other one -- and it guards the component this file was written for."""
     ticks = [_tick(1), _tick(2, opensearch_mem=soak.AMBIGUOUS)]
 
-    verdict = soak.evaluate_gate(ticks)
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags())
 
     assert verdict.passed is False
     assert verdict.signals() == ["opensearch RSS"]
@@ -646,6 +658,230 @@ def test_the_opensearch_threshold_is_injectable_like_the_cpu_one() -> None:
     """
     ticks = [_tick(1, opensearch_mem="1000Mi")]
 
-    assert soak.evaluate_gate(ticks).passed is True
-    assert soak.evaluate_gate(ticks, max_fraction_of_limit=0.4).passed is False
-    assert soak.evaluate_gate(ticks, opensearch_limit_mi=1000).passed is False
+    assert soak.evaluate_gate(ticks, flags=_quiet_flags()).passed is True
+    assert (
+        soak.evaluate_gate(ticks, max_fraction_of_limit=0.4, flags=_quiet_flags()).passed is False
+    )
+    assert soak.evaluate_gate(ticks, opensearch_limit_mi=1000, flags=_quiet_flags()).passed is False
+
+
+# ---------------------------------------------------------------------------
+# SEN-3: the seventh signal. "With nothing injected" was a promise the first
+# docstring line made and nothing checked. A soak against a cluster with a live
+# `adFailure` flag passed, because none of the other six signals touch the ad
+# path -- the probe hits `/` and the canary path.
+# ---------------------------------------------------------------------------
+
+
+def test_invariant_a_live_flag_fails_the_quiet_baseline_gate() -> None:
+    """The headline. Every other signal is quiet and the gate must still refuse.
+
+    The ticks here are the same ones `test_a_clean_soak_passes` uses, so nothing
+    but flag state can account for the failure.
+    """
+    ticks = [_tick(i) for i in range(1, 6)]
+
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags(active=("adFailure",)))
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["flags"]
+    assert "adFailure" in verdict.failures[0].detail
+
+
+def test_invariant_unreadable_flag_state_fails_the_gate() -> None:
+    """D-031's rule reaches the one signal that was exempt from it.
+
+    Flag state that cannot be read is not flag state that is quiet. This is the
+    dangerous direction: a port-forward that fails must not certify a baseline.
+    """
+    ticks = [_tick(i) for i in range(1, 4)]
+
+    verdict = soak.evaluate_gate(ticks, flags=soak.FlagState.unreadable("port-forward died"))
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["flags"]
+    assert "unreadable" in verdict.failures[0].detail
+
+
+def test_invariant_a_short_flag_list_fails_the_gate() -> None:
+    """Three flags off, out of a chart that defines eighteen, is not a baseline.
+
+    This is the subtle one: every flag that loaded IS off, so `active` is empty
+    and the reassuring sentence is literally true of what was read. The fifteen
+    that did not load are unknown, and one of them is `adFailure`.
+    """
+    ticks = [_tick(i) for i in range(1, 4)]
+
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags(total=3))
+
+    assert verdict.passed is False
+    assert verdict.signals() == ["flags"]
+    assert "below the chart's 18" in verdict.failures[0].detail
+
+
+def test_a_short_list_and_a_live_flag_are_reported_separately() -> None:
+    """Both can be true at once, and reporting one would hide the other."""
+    ticks = [_tick(1)]
+
+    verdict = soak.evaluate_gate(ticks, flags=_quiet_flags(total=3, active=("adFailure",)))
+
+    assert verdict.passed is False
+    assert len(verdict.failures) == 2
+    assert [f.signal for f in verdict.failures] == ["flags", "flags"]
+
+
+def test_a_flag_count_above_the_floor_is_not_a_failure() -> None:
+    """The floor is a floor. A chart bump that ADDS flags is not a broken install."""
+    ticks = [_tick(i) for i in range(1, 4)]
+
+    assert soak.evaluate_gate(ticks, flags=_quiet_flags(total=20)).passed is True
+
+
+def test_invariant_evaluate_gate_has_no_default_flag_state() -> None:
+    """`flags` is required, and that is a deliberate design decision.
+
+    Any default would have to mean something and every candidate is wrong:
+    "quiet" lets a forgotten call site certify a baseline it never checked.
+    This is the signal whose absence was the entire bug, so the type checker is
+    made to name every caller that has not decided.
+    """
+    with pytest.raises(TypeError, match="flags"):
+        soak.evaluate_gate([_tick(1)])  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ("not json at all", "was not JSON"),
+        ("[1, 2]", "was list, expected an object"),
+        ('{"total": 18, "active": []}', "missing ['expected_floor']"),
+        ('{"total": "18", "active": [], "expected_floor": 18}', "'total' was str"),
+        ('{"total": true, "active": [], "expected_floor": 18}', "'total' was bool"),
+        ('{"total": 18, "active": [], "expected_floor": "18"}', "'expected_floor' was str"),
+        ('{"total": 18, "active": "adFailure", "expected_floor": 18}', "not a list of flag names"),
+        ('{"total": 18, "active": [1], "expected_floor": 18}', "not a list of flag names"),
+    ],
+    ids=[
+        "not_json",
+        "not_an_object",
+        "missing_key",
+        "total_is_a_string",
+        "total_is_a_bool",
+        "floor_is_a_string",
+        "active_is_a_string",
+        "active_holds_a_non_string",
+    ],
+)
+def test_invariant_a_malformed_flag_envelope_is_unreadable_not_quiet(
+    payload: str, expected: str
+) -> None:
+    """Every way of not understanding the answer lands on `error`, never on quiet.
+
+    `total: true` is in here on purpose: `isinstance(True, int)` is True in
+    Python, so a bool would otherwise pass the type check and compare as 1.
+    """
+    state = soak.FlagState.from_json(payload)
+
+    assert state.error is not None
+    assert expected in state.error
+    assert soak.evaluate_gate([_tick(1)], flags=state).passed is False
+
+
+def test_a_well_formed_flag_envelope_parses() -> None:
+    state = soak.FlagState.from_json('{"total": 18, "active": ["adFailure"], "expected_floor": 18}')
+
+    assert state.error is None
+    assert state.total == 18
+    assert state.active == ("adFailure",)
+    assert state.expected_floor == 18
+
+
+def test_read_flag_state_treats_empty_stdout_as_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """flags.py exiting non-zero with nothing on stdout is the port-forward failing.
+
+    The exit code and the last stderr line both reach the operator, because
+    "unreadable" without a reason is the sort of gate failure people re-run
+    rather than fix.
+    """
+
+    class _Done:
+        returncode = 2
+        stdout = ""
+        stderr = "port-forward to svc/flagd exited: no such service\n"
+
+    monkeypatch.setattr(soak.subprocess, "run", lambda *a, **k: _Done())
+
+    state = soak.read_flag_state("python", "flags.py")
+
+    assert state.error is not None
+    assert "exited 2" in state.error
+    assert "no such service" in state.error
+
+
+def test_read_flag_state_treats_a_timeout_as_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise soak.subprocess.TimeoutExpired(cmd="flags.py", timeout=90.0)
+
+    monkeypatch.setattr(soak.subprocess, "run", _boom)
+
+    state = soak.read_flag_state("python", "flags.py")
+
+    assert state.error is not None
+    assert "did not answer within 90s" in state.error
+
+
+def test_read_flag_state_treats_a_missing_interpreter_as_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("No such file or directory")
+
+    monkeypatch.setattr(soak.subprocess, "run", _boom)
+
+    state = soak.read_flag_state("nope", "flags.py")
+
+    assert state.error is not None
+    assert "could not run flags.py" in state.error
+
+
+def test_read_flag_state_parses_what_flags_py_prints(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Done:
+        returncode = 0
+        stdout = '{"total": 18, "active": [], "expected_floor": 18}\n'
+        stderr = ""
+
+    monkeypatch.setattr(soak.subprocess, "run", lambda *a, **k: _Done())
+
+    state = soak.read_flag_state("python", "flags.py")
+
+    assert state.error is None
+    assert (state.total, state.active, state.expected_floor) == (18, (), 18)
+
+
+def test_summarise_prints_flag_state_even_when_it_passes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A signal only shown when it fails is a signal nobody can confirm was read.
+
+    Same argument as the preflight job printing OK lines rather than only
+    failures: `make flags` on the fresh install printing "18 flags, all off" is
+    indistinguishable in BUILD_LOG from the zero-flag failure mode, and the fix
+    for that is to print the number every time.
+    """
+    soak.summarise([_tick(i) for i in range(1, 4)], _quiet_flags())
+
+    out = capsys.readouterr().out
+    assert "18 read (floor 18), not off: none" in out
+    assert "QUIET-BASELINE GATE: PASS" in out
+
+
+def test_summarise_names_flags_in_the_failure_headline(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    soak.summarise([_tick(1)], _quiet_flags(active=("adFailure", "cartFailure")))
+
+    out = capsys.readouterr().out
+    assert "QUIET-BASELINE GATE: FAIL on 1 signal(s): flags" in out
+    assert "adFailure, cartFailure" in out

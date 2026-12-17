@@ -49,13 +49,27 @@ scoreable (**D-031**):
 
 | State | Exit | Meaning |
 |---|---|---|
-| every flag `off` | 0 | the quiet baseline |
-| zero flags | 2 | the ConfigMap did not load; there is no ground truth to read |
+| all eighteen `off` | 0 | the quiet baseline |
+| fewer than eighteen | 2 | the ConfigMap loaded PARTIALLY; the absent flags are unknown, not off |
+| zero flags | 2 | the ConfigMap did not load at all; there is no ground truth to read |
 | no `flags` key | 2 | flagd answered something we do not understand |
+| any flag not `off` | 0 | readable, and **not** a quiet baseline -- see below |
 
 Chart 0.42.6 defines eighteen flags, so an empty list is not a quiet demo -- it is an
 unreadable one. `make flags` used to print *"Every flag is off; the demo is at its quiet
 baseline"* for all three, and exit 0.
+
+The short-list row is the subtle one (**SEN-3**): *"every flag is off"* is **true** of a
+three-flag answer from an eighteen-flag chart, and reassuring, and wrong. The fifteen that
+did not load are not off, they are unknown, and one of them is `adFailure`. The count is
+checked against a floor, not an equality -- a chart bump that adds flags is not a broken
+install.
+
+The last row is deliberate. This exit code answers *"could flag state be read?"*, not
+*"is the baseline quiet?"* — during an injection a live flag is the **correct** state and
+`make flags` must not start failing then. Judging a live flag against the quiet baseline is
+`chaos/soak.py`'s job, where it is a gate; this is a diagnostic. `make soak` reads flag
+state at tick 0 via `python chaos/flags.py --json` and fails the gate on anything not `off`.
 
 **There is no flags UI.** `flagd-ui` is deliberately not installed, so
 `http://localhost:8080/feature` returns **503** — and the chart's own post-install

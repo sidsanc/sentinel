@@ -22,14 +22,20 @@ What it watches, and why each one is here rather than being assumed:
   restarts       an unprompted restart mid-trial is, on the no-op arm,
                  indistinguishable from the injected fault doing something.
   binding        the LB must stay on loopback. It silently bound 0.0.0.0 once.
+  flag state     nothing may be injected. Flag state IS the fault ground truth
+                 (D-030), and this file's first line promises "nothing
+                 injected" -- which it did not check until SEN-3. A soak against
+                 a cluster with a live `adFailure` flag PASSED, because none of
+                 the six signals above touch the ad path.
 
 Exit 0 only if every tick returned SUCCESSFUL. Anything else is exit 1: this is
 a gate, not a report.
 
-All six gate (SEN-1). Each one can fail the run on its own, and all ELEVEN
-gating conditions below were break-verified against a named test -- neutralised
-one at a time, the named test watched to go red, this file restored and confirmed
-byte-identical. D-032 lists the table. Two deliberate limits:
+All SEVEN gate (SEN-1 widened the first six; SEN-3 added flag state). Each one
+can fail the run on its own, and every gating condition below was break-verified
+against a named test -- neutralised one at a time, the named test watched to go
+red, this file restored and confirmed byte-identical. D-032 lists SEN-1's eleven;
+D-034 lists SEN-3's three. Three deliberate limits:
 
   * opensearch RSS gates on HEADROOM (max reading under 90% of the limit), not
     on the slope. The slope's `Mi/tick` divides by surviving readings rather
@@ -42,6 +48,12 @@ byte-identical. D-032 lists the table. Two deliberate limits:
   * flagd's CPU ceiling is the 500m constant from D-029, not the live limit.
     Reading it live needs a cluster, and this predicate is pure so it can be
     tested without one. SEN-2 owns closing that duplication.
+  * flag state is read ONCE, at tick 0, not every tick. So "nothing is injected
+    at the start" is what this gate certifies, not "nothing was injected
+    during". A mid-soak flip is not directly watched -- though D-030 requires a
+    flagd RESTART to propagate one, and the restart signals do gate on that.
+    Per-tick reads would each stand up a port-forward; the injector that would
+    flip anything is not written yet.
 
 A reading that cannot be read FAILS the gate for the signal it belongs to. An
 unreadable signal is not a quiet one; see D-031. `node_cpu` and `flagd_mem` are
@@ -75,6 +87,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import re
 import shutil
 import statistics
@@ -86,7 +99,7 @@ import urllib.request
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
 CONTEXT: Final = "k3d-sentinel"
 NAMESPACE: Final = "otel-demo"
@@ -387,6 +400,88 @@ def _cpu_m(value: str) -> int | None:
 
 
 @dataclass(frozen=True)
+class FlagState:
+    """What flagd said about the fault ground truth, or why it could not be read.
+
+    Flag state IS the fault ground truth (D-030), and this file's first docstring
+    line promises "with nothing injected". Until SEN-3 it never looked: a soak
+    against a cluster with a live `adFailure` flag PASSED, because the probe hits
+    `/` and the canary path, not the ad path. Nothing in the six watched signals
+    would have moved.
+
+    `error` set means flag state could not be read at all. That FAILS the gate --
+    an unreadable ground truth is not a quiet one, which is D-031's rule applied
+    to the one signal that was exempt from it.
+    """
+
+    total: int
+    active: tuple[str, ...]
+    expected_floor: int
+    error: str | None = None
+
+    @classmethod
+    def unreadable(cls, reason: str) -> FlagState:
+        return cls(total=0, active=(), expected_floor=0, error=reason)
+
+    @classmethod
+    def from_json(cls, text: str) -> FlagState:
+        """Parse `chaos/flags.py --json`. Anything unexpected is unreadable, not quiet.
+
+        Checked the way `flags.read_flags` checks OFREP, and for the same reason:
+        a reader that trusts the envelope's shape turns "I did not understand the
+        answer" into "the answer was empty", and empty reads here as quiet.
+        """
+        try:
+            payload: Any = json.loads(text)
+        except json.JSONDecodeError as exc:
+            return cls.unreadable(f"flag state was not JSON: {exc}")
+        if not isinstance(payload, dict):
+            return cls.unreadable(f"flag state was {type(payload).__name__}, expected an object")
+        missing = sorted({"total", "active", "expected_floor"} - set(payload))
+        if missing:
+            return cls.unreadable(f"flag state is missing {missing}")
+        total, active, floor = payload["total"], payload["active"], payload["expected_floor"]
+        if not isinstance(total, int) or isinstance(total, bool):
+            return cls.unreadable(f"'total' was {type(total).__name__}, expected an int")
+        if not isinstance(floor, int) or isinstance(floor, bool):
+            return cls.unreadable(f"'expected_floor' was {type(floor).__name__}, expected an int")
+        if not isinstance(active, list) or any(not isinstance(k, str) for k in active):
+            return cls.unreadable("'active' was not a list of flag names")
+        return cls(total=total, active=tuple(active), expected_floor=floor)
+
+
+def read_flag_state(python: str, script: str, *, timeout: float = 90.0) -> FlagState:
+    """Run `chaos/flags.py --json` and read what it says. Not pure: spawns a process.
+
+    Deliberately a subprocess rather than an import. `chaos/` is not a package
+    (tests load each module by path), and `flags.py` owns the port-forward, the
+    OFREP contract, the chart's flag floor and the active/off rule. Shelling out
+    keeps exactly one copy of all four; importing by path would too, but every
+    reader here already shells out to kubectl, so this is the shape the file
+    already has.
+
+    A non-zero exit with unparseable stdout is UNREADABLE, never quiet: that is
+    the port-forward failing, the ConfigMap missing, or flagd answering nonsense.
+    """
+    try:
+        done = subprocess.run(  # noqa: S603 - fixed argv, no shell, caller resolves the path
+            [python, script, "--json"], capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return FlagState.unreadable(f"flags.py did not answer within {timeout:g}s")
+    except OSError as exc:
+        return FlagState.unreadable(f"could not run flags.py: {exc}")
+
+    if not done.stdout.strip():
+        reason = done.stderr.strip().splitlines()
+        return FlagState.unreadable(
+            f"flags.py exited {done.returncode} and printed no flag state"
+            + (f": {reason[-1]}" if reason else "")
+        )
+    return FlagState.from_json(done.stdout)
+
+
+@dataclass(frozen=True)
 class GateFailure:
     """One named signal, and why it failed. The name is what tests assert on."""
 
@@ -423,9 +518,45 @@ def _restart_counts(raw: list[str]) -> tuple[list[int], list[str]]:
     return good, sorted(set(bad))
 
 
+def flag_failures(flags: FlagState) -> list[GateFailure]:
+    """Everything wrong with flag state, as gate failures. Pure.
+
+    Its own function because `main` needs the same verdict at tick 0, before any
+    tick exists, in order to warn that the run cannot certify anything. Inlining
+    it in `evaluate_gate` and re-deriving the condition in `main` would be two
+    copies of "what counts as injected", which is exactly the duplication the
+    `--json` envelope exists to avoid one file over.
+    """
+    if flags.error is not None:
+        return [GateFailure("flags", f"flag state is unreadable: {flags.error}")]
+
+    failures = []
+    if flags.active:
+        failures.append(
+            GateFailure(
+                "flags",
+                f"{len(flags.active)} flag(s) are NOT off, so something IS injected: "
+                f"{sorted(flags.active)}",
+            )
+        )
+    if flags.total < flags.expected_floor:
+        # Separate from `active`, and both can fire: a short list can also
+        # contain a live flag. "Every flag I can see is off" is not the same
+        # claim as "every flag is off" when fifteen of eighteen did not load.
+        failures.append(
+            GateFailure(
+                "flags",
+                f"flagd returned {flags.total} flags, below the chart's "
+                f"{flags.expected_floor}: the missing ones are unknown, not off",
+            )
+        )
+    return failures
+
+
 def evaluate_gate(
     ticks: list[Tick],
     *,
+    flags: FlagState,
     flagd_cpu_limit_m: int = FLAGD_CPU_LIMIT_M,
     opensearch_limit_mi: int = NEW_OPENSEARCH_LIMIT_MI,
     max_fraction_of_limit: float = OPENSEARCH_GATE_FRACTION,
@@ -438,6 +569,13 @@ def evaluate_gate(
     participate in the verdict -- there was no failing verdict to produce. Two of
     those four did have report-level break-verifications in D-031's round B; the
     gap was the gate, not every test that touched them.
+
+    `flags` has no default ON PURPOSE. A default would have to mean something,
+    and every candidate meaning is wrong: "quiet" lets a forgotten call site
+    certify a baseline it never checked, and "unreadable" makes a forgotten call
+    site fail loudly but still lets the argument be dropped from `summarise`
+    without mypy saying a word. Required, so `mypy --strict` names every caller
+    that has not decided. This is the signal whose absence was the entire bug.
     """
     if not ticks:
         return GateVerdict(
@@ -542,10 +680,17 @@ def evaluate_gate(
             )
         )
 
+    # 7. Flag state: is anything actually injected? This file's FIRST docstring
+    #    line is "with nothing injected, does the rig stay quiet?" and until
+    #    SEN-3 nothing here read flag state at all. A soak against a cluster with
+    #    a live `adFailure` flag passed, because none of the six signals above
+    #    touch the ad path -- the probe hits `/` and the canary path.
+    failures += flag_failures(flags)
+
     return GateVerdict(not failures, tuple(failures))
 
 
-def summarise(ticks: list[Tick]) -> bool:
+def summarise(ticks: list[Tick], flags: FlagState) -> bool:
     print("\n===== SOAK SUMMARY =====")
     print(f"ticks: {len(ticks)}")
     for label, values in (
@@ -577,9 +722,20 @@ def summarise(ticks: list[Tick]) -> bool:
     if not node:
         print(f"  {'node cpu':22} !! NO usable node CPU reading in the entire soak.")
 
+    # Printed even when it passes. A signal only shown when it fails is a signal
+    # nobody can confirm was read -- the same argument as the preflight job
+    # printing OK lines rather than only failures.
+    if flags.error is not None:
+        print(f"  {'flags':22} !! UNREADABLE: {flags.error}")
+    else:
+        roster = ", ".join(sorted(flags.active)) if flags.active else "none"
+        print(
+            f"  {'flags':22} {flags.total} read (floor {flags.expected_floor}), not off: {roster}"
+        )
+
     _report_opensearch_trend(ticks)
 
-    verdict = evaluate_gate(ticks)
+    verdict = evaluate_gate(ticks, flags=flags)
 
     # Every reason is printed, not just the first. A gate that reports one
     # failure invites fixing that one and re-running into the next.
@@ -615,6 +771,37 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_USAGE
     cluster = Cluster(kubectl, docker)
 
+    # Tick 0: read flag state BEFORE sampling, so the operator learns at second
+    # three rather than at minute thirty-five that this run cannot certify
+    # anything. It does NOT abort on a bad read, deliberately: `summarise`
+    # reports every failing signal rather than only the first, and stopping here
+    # would hide a 503 on /api/products behind a flag already known to be set.
+    # The warning below says the gate will fail; Ctrl-C is the operator's.
+    #
+    # Read ONCE rather than per tick: each read stands up a port-forward, and
+    # nothing is supposed to touch flags while this runs -- the injector that
+    # would is not written yet (D-030). So a mid-soak flip is not directly
+    # watched. Stated rather than implied: SEN-3's scope is "nothing is injected
+    # at the start", not "nothing was injected during". D-030 requires a flagd
+    # RESTART to propagate a flip, and the restart signals do gate on that.
+    flag_script = str(pathlib.Path(__file__).resolve().with_name("flags.py"))
+    flags = read_flag_state(sys.executable, flag_script)
+    if flags.error is not None:
+        print(f"flags at tick 0: UNREADABLE -- {flags.error}", flush=True)
+    else:
+        roster = ", ".join(sorted(flags.active)) if flags.active else "none"
+        print(
+            f"flags at tick 0: {flags.total} read "
+            f"(floor {flags.expected_floor}), not off: {roster}",
+            flush=True,
+        )
+    if flag_failures(flags):
+        print(
+            "  !! this run CANNOT certify a quiet baseline. Sampling anyway so the "
+            "summary reports every signal; Ctrl-C if you would rather fix flag state first.",
+            flush=True,
+        )
+
     print(
         f"soak: {args.ticks} ticks x {args.interval:g}s "
         f"(~{args.ticks * args.interval / 60:.0f} min), "
@@ -643,7 +830,7 @@ def main(argv: list[str] | None = None) -> int:
         if index < args.ticks:
             time.sleep(args.interval)
 
-    return EXIT_OK if summarise(ticks) else EXIT_GATE_FAILED
+    return EXIT_OK if summarise(ticks, flags) else EXIT_GATE_FAILED
 
 
 if __name__ == "__main__":
