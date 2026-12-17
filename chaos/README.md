@@ -100,6 +100,28 @@ fills at pod start, so nothing changes until the pod restarts — measured at 75
 would never have changed. `kubectl exec` is not an alternative: both containers are
 distroless, with no shell.
 
+Re-confirmed 2026-12-17 while demonstrating SEN-3: with the ConfigMap already patched to
+`on`, OFREP still served every flag as `off` until the rollout restart.
+
+**Without an editor.** `kubectl edit` needs a terminal, so a script or an agent wants a JSON
+**merge** patch instead. Touch only the one key, or Helm's `managed-by` and
+`meta.helm.sh/release-name` come off the object and the next `helm upgrade` behaves
+differently:
+
+```bash
+kubectl --context k3d-sentinel -n otel-demo get configmap flagd-config \
+  -o jsonpath='{.data.demo\.flagd\.json}' > before.json
+# edit before.json, then wrap it as {"data": {"demo.flagd.json": "<the whole file>"}}
+kubectl --context k3d-sentinel -n otel-demo patch configmap flagd-config \
+  --type merge --patch-file patch.json
+kubectl --context k3d-sentinel -n otel-demo rollout restart deploy/flagd
+```
+
+Do **not** reach for `kubectl create configmap --dry-run=client -o yaml | kubectl apply -f -`
+here: it rebuilds the object and drops those labels. To restore afterwards, patch the
+*original bytes* back rather than re-serialising — `json.dumps` writes no trailing newline
+and the chart's value has one, so a round-trip that looks identical is not.
+
 The eighteen flag names on chart 0.42.6 are recorded in `OPEN_QUESTIONS.md`
 (read 2026-10-27 from the live configmap; re-confirmed 2026-11-24 via OFREP). Re-read if
 the pin moves.

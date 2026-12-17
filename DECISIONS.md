@@ -30,7 +30,9 @@ Format:
 `ruff format --check` clean, `mypy --strict src chaos` → *Success: no issues found in 14
 source files*, full suite in the container → **223 passed** (up from 181). **Thirteen**
 gating conditions break-verified against a named test across two rounds, every file restored
-byte-identical by SHA-256.
+byte-identical by SHA-256. **Then demonstrated against a live k3d cluster** on
+2026-12-17 — see *Demonstrated against a live cluster* below, which is the one thing this
+entry originally said it could not claim.
 **Status:** active
 
 ### What was wrong
@@ -50,6 +52,12 @@ install. The inference is from the code — the old predicate had no flag term a
 injection predating the soak leaves both restart counters flat — and it is sound, but
 CONSTRAINTS #1 cuts both ways and "passed" in the past tense is a claim about a run. This
 entry said "passed" in three code sites and here until the explainer pass caught it.
+
+**That counterfactual is now history, and the paragraph above is left as written.** Run C
+below *is* a soak against an injected cluster with the flag term removed, and it passed. The
+paragraph stays because it was honest when written and because what it was guarding against
+— "passed" in the past tense about a run nobody made — is the habit this file exists to
+break. It is now true in the past tense, and the evidence is named.
 
 The second half is subtler and is the part worth recording. `flags.py` already refused to
 call **zero** flags a quiet baseline. It happily called **three** one. Every flag that loaded
@@ -174,6 +182,49 @@ the roster against the eighteen recorded names, so a chart bump that *renames* a
 the count and loses the ground truth. That is this entry's own failure mode one level up, and
 folding a roster check in here would have needed the names moved out of `OPEN_QUESTIONS.md`
 into code. `flags.py` and `chaos/README.md` now say in prose that nothing reads them.
+
+### Demonstrated against a live cluster
+
+2026-12-17, `k3d-sentinel`, chart 0.42.6, 29/29 pods Running. SEN-3's "done when" asks that an
+injected flag make the soak refuse to certify a quiet baseline, **demonstrated**. Four runs,
+3 ticks x 10s each (the shipped default is 35 x 60s; the gate predicate is the same code):
+
+| Run | Cluster | `flag_failures` | Gate | Exit |
+|---|---|---|---|---|
+| A | quiet, 18 off | as shipped | **PASS** (3/3 SUCCESSFUL) | 0 |
+| B | `emitRawPii` **on** | as shipped | **FAIL on 1 signal: flags** | 1 |
+| C | `emitRawPii` **on** | neutralised to `return []` | **PASS** (3/3 SUCCESSFUL) | 0 |
+| D | restored, 18 off | as shipped | **PASS** (3/3 SUCCESSFUL) | 0 |
+
+A and D rule out a gate that always fails. C is the break-verification and the whole point:
+only the flag term was removed, every other signal was identical and green, and the same
+injected cluster was then **certified as a quiet baseline**. `chaos/soak.py` was restored
+byte-identical by SHA-256 (`46e14ef8...fcf0a4`).
+
+**`emitRawPii` was chosen because it breaks nothing.** `OPEN_QUESTIONS.md` records it as
+"**Not a failure** — controls PII emission". So in run B every other signal was genuinely
+healthy — `/api/products` 200 on 3/3, both restart counters flat, the oracle's own verdict
+3/3 SUCCESSFUL, printed by the gate as `(oracle verdict was 3/3 SUCCESSFUL)`. Nothing except
+the flag read could have caught it, which is the claim under test. A damaging flag would have
+tripped other signals too and proved less. `productCatalogFailure` was avoided for the reason
+`OPEN_QUESTIONS.md` already gives: its targeting maps both branches to `off`.
+
+**D-030 was re-confirmed in passing.** With the ConfigMap patched to `on` but before
+`rollout restart deploy/flagd`, OFREP still served all 18 as `off`. The edit alone does not
+propagate — measured again, 2026-12-17, not inherited.
+
+**What the demonstration used that the documented procedure does not.** `chaos/README.md`
+says `kubectl edit configmap flagd-config`, which needs a terminal editor. This used a JSON
+**merge** patch touching only `.data["demo.flagd.json"]`, which is also what keeps Helm's
+`app.kubernetes.io/managed-by` and `meta.helm.sh/release-name` on the object — confirmed
+present afterwards. `kubectl create configmap --dry-run` would have dropped them. The cluster
+was left byte-identical to how it was found, verified by SHA-256 of the ConfigMap value
+(`20a4c5d5...eb5061`); a first restore attempt matched semantically but lost the file's
+trailing newline, and was redone with the pristine bytes rather than called identical.
+
+**Still not demonstrated:** a *mid-soak* flip, which the next section explains is out of
+scope, and a full 35 x 60s run against an injected cluster, which exercises no code path the
+3-tick runs did not.
 
 ### What this does NOT certify, stated rather than implied
 

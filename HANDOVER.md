@@ -33,11 +33,17 @@ Filed from that pass: **SEN-18** (the floor counts distinct keys and never check
 against the eighteen recorded names, so a chart bump that *renames* a flag keeps the count
 and loses the ground truth).
 
-**Not demonstrated against a live cluster.** SEN-3's "done when" asks for an injected flag
-making the soak refuse, demonstrated. Every condition is pure and tested without a cluster,
-and the failure direction was confirmed end-to-end against the real `flags.py` with no
-cluster up (exit 2, no stdout, gate FAIL). A `make cluster-up` run with a flag deliberately
-flipped has NOT been done.
+**Demonstrated against a live cluster, 2026-12-17.** SEN-3's "done when" is met. On
+`k3d-sentinel` (29/29 pods Running), with `emitRawPii` flipped on and flagd restarted, the
+soak **refused**: `QUIET-BASELINE GATE: FAIL on 1 signal(s): flags`, exit 1, while every
+other signal was green and the oracle itself said 3/3 SUCCESSFUL. Neutralising the flag term
+and re-running against the same injected cluster **passed**, exit 0 — so the counterfactual
+D-034 argued from code is now measured. The quiet cluster passed before and after. Four runs
+in all; see *Demonstrated against a live cluster* in D-034 for the table and the caveats.
+
+`emitRawPii` was picked precisely because `OPEN_QUESTIONS.md` records it as **not a failure**:
+nothing else could have caught it. The cluster was restored and verified byte-identical by
+SHA-256, as was `chaos/soak.py`.
 
 **PR #5 is merged** (SEN-1, merge commit `9a7984c`, 2026-12-15): the soak gate now gates on
 all six watched signals, and an unreadable reading fails the gate rather than being treated
